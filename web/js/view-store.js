@@ -414,7 +414,8 @@ function openStoreTaskDetail(t, item, opt) {
       const imgs = (r.rec && r.rec.images) ? r.rec.images : [];
       const thumbs = h('div', { class: 'rec-thumbs' });
       imgs.slice(0, 3).forEach((src, i) => thumbs.appendChild(h('img', {
-        class: 'rec-thumb', src: imgSrc(src), alt: '',
+        class: 'rec-thumb', src: thumbSrc(src), alt: '', loading: 'lazy', decoding: 'async',
+        onerror: function () { if (this.dataset.fb) return; this.dataset.fb = '1'; this.src = imgSrc(src); },
         onclick: (ev) => { ev.stopPropagation(); openViewer(imgs, i, ev.currentTarget); }
       })));
       if (imgs.length > 3) thumbs.appendChild(h('span', { class: 'rec-more-n', text: '+' + (imgs.length - 3) }));
