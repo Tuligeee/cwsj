@@ -443,56 +443,17 @@ function jumpTo(o) {
    依赖服务端 /api/auth/ding/jsapi 给的 dd.config 签名。 */
 function inDingTalk() { return /DingTalk/i.test(navigator.userAgent); }
 
-function loadJsapi() {
-  return new Promise((resolve, reject) => {
-    if (window.dd && window.dd.runtime) return resolve(window.dd);
-    const s = document.createElement('script');
-    s.src = 'https://g.alicdn.com/dingding/dingtalk-jsapi/3.0.25/dingtalk.open.js';
-    s.onload = () => resolve(window.dd);
-    s.onerror = () => reject(new Error('钉钉 JSAPI 加载失败'));
-    document.head.appendChild(s);
-  });
-}
-
+/* 钉钉内打开 → 直接跳 OAuth 授权页（点一下「确认」就进来）。
+   原来走 JSAPI 免登，但 topapi/user/getuserinfo 在这套应用上报「远程服务不存在」，
+   所以统一用已经验证过的授权页。sessionStorage 标记防重定向循环。 */
 async function tryDingAutoLogin() {
   if (!inDingTalk()) return false;
   try {
-    const dd = await loadJsapi();
-    if (!dd || !dd.runtime) return false;
-    /* 钉钉从工作台打开网页应用时，URL 上可能带 corpId —— 有就直接用，省得配环境变量 */
-    const qsCorp = new URLSearchParams(location.search).get('corpid') || new URLSearchParams(location.search).get('corpId') || '';
-    const cfg = await fetch(Api.base + '/api/auth/ding/jsapi?url='
-      + encodeURIComponent(location.href.split('#')[0])
-      + (qsCorp ? '&corpId=' + encodeURIComponent(qsCorp) : ''))
-      .then(r => r.json());
-    if (!cfg || !cfg.ok) throw new Error((cfg && cfg.msg) || '免登配置失败');
-    await new Promise((resolve, reject) => {
-      dd.config({
-        agentId: cfg.agentId, corpId: cfg.corpId, timeStamp: cfg.timeStamp,
-        nonceStr: cfg.nonceStr, signature: cfg.signature,
-        jsApiList: ['runtime.permission.requestAuthCode'],
-      });
-      dd.error(err => reject(new Error((err && err.errorMessage) || '钉钉鉴权失败')));
-      dd.ready(resolve);
-      setTimeout(resolve, 3000);
-    });
-    const code = await new Promise((resolve, reject) => {
-      dd.runtime.permission.requestAuthCode({
-        corpId: cfg.corpId,
-        onSuccess: (info) => resolve(info.code),
-        onFail: (err) => reject(new Error((err && err.errorMessage) || '拿免登码失败')),
-      });
-    });
-    const r = await fetch(Api.base + '/api/auth/ding/h5', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }),
-    }).then(x => x.json());
-    if (r && r.ok) { Api.setToken(r.token); await afterLogin(r.user); return true; }
-    if (r && r.code === 'NEED_PICK') { openDingPick(r.ticket, r.candidates || []); return false; }
-    dingLoginError = (r && r.msg) || '钉钉免登失败';
-  } catch (e) {
-    dingLoginError = e.message;
-  }
-  return false;
+    if (sessionStorage.getItem('cwsj_ding_auto') === '1') return false;
+    sessionStorage.setItem('cwsj_ding_auto', '1');
+  } catch (e) { /* 隐私模式忽略 */ }
+  Api.dingStart();
+  return true;
 }
 
 /* ---------------- 钉钉登录回跳 ---------------- */
@@ -508,8 +469,34 @@ function cleanDingQuery() {
   } catch (_) {}
 }
 
+/* ---------------- 登录后回跳（?next=） ---------------- */
+/* 码表 / 账本 / 套餐中枢跳来登录时带 ?next=<站内路径>，登录成功要回原页面。
+   只认「/ 开头且不是 //\\」的站内相对路径，防开放重定向。
+   存 sessionStorage 是为了扛住钉钉授权页的整页往返（那边拿不到我们的 query）。 */
+const NEXT_KEY = 'cwsj_next';
+const NEXT_OK = /^\/[^/\\]/;
+
+function takeNextParam() {
+  try {
+    const p = new URLSearchParams(location.search).get('next') || '';
+    if (p && p.length <= 300 && NEXT_OK.test(p)) sessionStorage.setItem(NEXT_KEY, p);
+  } catch (_) {}
+}
+
+function popNext() {
+  try {
+    const p = sessionStorage.getItem(NEXT_KEY) || '';
+    sessionStorage.removeItem(NEXT_KEY);
+    return NEXT_OK.test(p) ? p : '';
+  } catch (_) { return ''; }
+}
+
 async function afterLogin(user, mustChangePwd) {
   currentRoute = null;
+  try { sessionStorage.removeItem('cwsj_ding_auto'); } catch (_) {}
+  /* 有 next 就直接回原页面（token 已由调用方写好），不渲染任务平台 */
+  const to = popNext();
+  if (to) { location.replace(to); return; }
   if (window.__SERVER_MODE) {
     const b = await Api.bootstrap();
     window.__BOOT_STATE = b.state;
@@ -644,7 +631,7 @@ function renderLogin() {
         h('div', { class: 'login-alt-title' }, '其他方式登录'),
         h('button', {
           class: 'login-alt-icon', type: 'button', title: '钉钉登录', 'aria-label': '钉钉登录',
-          onclick: () => Api.dingStart(),
+          onclick: () => dingEntry(),
         }, [dingMark()]),
       ]),
     ]),
@@ -659,7 +646,7 @@ function renderLogin() {
         h('div', { class: 'login-alt-title' }, '其他方式登录'),
         h('button', {
           class: 'login-alt-icon', type: 'button', title: '钉钉登录', 'aria-label': '钉钉登录',
-          onclick: () => Api.dingStart(),
+          onclick: () => dingEntry(),
         }, [dingMark()]),
       ]),
       h('div', { class: 'login-hint' }, [
@@ -672,7 +659,59 @@ function renderLogin() {
   paintLoginQr();
 }
 
-/* 登录页左侧二维码：码里是「手机打开就免登」的落地页，电脑轮询状态，
+/* 轮询扫码会话，approved 时直接登录。onState(status, msg) 只负责更新界面 */
+function watchDingSession(token, onState) {
+  let stop = false;
+  const tick = async () => {
+    if (stop) return;
+    try {
+      const s = await fetch(Api.base + '/api/auth/ding/qr/status?t=' + encodeURIComponent(token)).then(x => x.json());
+      if (s.status === 'approved') {
+        stop = true;
+        onState && onState('approved');
+        const r = await Api.dingToken(s.ticket);
+        if (r && r.ok) { await afterLogin(r.user); return; }
+        if (r && r.code === 'NEED_PICK') { openDingPick(s.ticket, r.candidates || []); return; }
+        onState && onState('failed', (r && r.msg) || '登录失败');
+        return;
+      }
+      if (s.status === 'failed' || s.status === 'expired') {
+        stop = true;
+        onState && onState(s.status, s.msg || '');
+        return;
+      }
+      onState && onState(s.status);
+    } catch (e) { /* 网络抖动忽略，下一轮再试 */ }
+    if (!stop) setTimeout(tick, 1500);
+  };
+  setTimeout(tick, 1200);
+  return () => { stop = true; };
+}
+
+/* 手机浏览器点钉钉：用 dingtalk:// 拉起 App 打开落地页，App 里确认后回到浏览器自动登录。
+   拉不起来（没装 / 被拦）就退回网页授权。 */
+async function startDingAppHandoff() {
+  let j = null;
+  try { j = await fetch(Api.base + '/api/auth/ding/qr').then(r => r.json()); } catch (e) { j = null; }
+  if (!j || !j.ok) { Api.dingStart(); return; }
+  const scheme = 'dingtalk://dingtalkclient/page/link?url=' + encodeURIComponent(j.url) + '&pc_slide=false';
+  location.href = scheme;
+  /* 1.6 秒后页面还在前台 = 没拉起 App（没装 / 被拦），退回网页授权 */
+  setTimeout(() => { if (!document.hidden) Api.dingStart(); }, 1600);
+  watchDingSession(j.token, (st, msg) => {
+    if (st === 'scanned') toast('已打开钉钉，请确认登录');
+    else if (st === 'failed' || st === 'expired') toast(msg || '钉钉登录失败', 'err');
+  });
+}
+
+/* 登录页钉钉图标的统一入口 */
+function dingEntry() {
+  if (inDingTalk()) { Api.dingStart(); return; }                       // App 内：直接授权页
+  if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) { startDingAppHandoff(); return; }
+  Api.dingStart();                                                     // 电脑：网页授权
+}
+
+/* 登录页左侧二维码：码里是「手机打开就授权」的落地页，电脑轮询状态，
    手机确认后这台电脑自动登录（2026-11-25：钉钉没给扫码登录通道，自己实现） */
 function paintLoginQr() {
   const box = document.getElementById('login-qr');
@@ -691,31 +730,12 @@ function paintLoginQr() {
       if (!window.QRCode) { box.appendChild(h('div', { class: 'fhint' }, '二维码组件没加载')); return; }
       new QRCode(box, { text: j.url, width: 190, height: 190, correctLevel: QRCode.CorrectLevel.M });
       box.appendChild(mask);
-
-      let stop = false;
-      const tick = async () => {
-        if (stop) return;
-        try {
-          const s = await fetch(Api.base + '/api/auth/ding/qr/status?t=' + encodeURIComponent(j.token)).then(x => x.json());
-          if (s.status === 'scanned') {
-            showMask('✓', '扫描成功，请在手机上确认', 'ok');
-          } else if (s.status === 'approved') {
-            stop = true;
-            showMask('✓', '登录中…', 'ok');
-            const r = await Api.dingToken(s.ticket);
-            if (r && r.ok) { await afterLogin(r.user); return; }
-            if (r && r.code === 'NEED_PICK') { openDingPick(s.ticket, r.candidates || []); return; }
-            showMask('!', (r && r.msg) || '登录失败', 'err');
-            return;
-          } else if (s.status === 'failed') {
-            stop = true; showMask('!', s.msg || '登录失败', 'err'); return;
-          } else if (s.status === 'expired') {
-            stop = true; showMask('!', '二维码已过期', 'err'); return;
-          }
-        } catch (e) { /* 网络抖动忽略，下一轮再试 */ }
-        if (!stop) setTimeout(tick, 1500);
-      };
-      setTimeout(tick, 1200);
+      watchDingSession(j.token, (st, msg) => {
+        if (st === 'scanned') showMask('✓', '扫描成功，请在手机上确认', 'ok');
+        else if (st === 'approved') showMask('✓', '登录中…', 'ok');
+        else if (st === 'failed') showMask('!', msg || '登录失败', 'err');
+        else if (st === 'expired') showMask('!', '二维码已过期', 'err');
+      });
     })
     .catch(() => box.appendChild(h('div', { class: 'fhint' }, '二维码暂不可用')));
 }
@@ -807,6 +827,8 @@ async function boot() {
   if (_booted) return;
   _booted = true;
   initTheme();
+  /* 记下 ?next=（钉钉授权页往返会丢掉 query，所以先存 sessionStorage） */
+  takeNextParam();
 
   /* 本构建始终走服务端模式（本地单机演示请用桌面原版） */
   window.__SERVER_MODE = true;

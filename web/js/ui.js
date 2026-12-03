@@ -523,6 +523,16 @@ function imgSrc(p) {
   return 'uploads/' + s;
 }
 
+/* 缩略图地址：uploads/<相对路径> → thumbs/240/<相对路径>.webp
+   只对本站上传的本地图生效；外链 / data: / blob: 原样返回。
+   缩略图缺失时由 <img onerror> 回退到原图，所以永远不裂图。 */
+function thumbSrc(p) {
+  const s = imgSrc(p);
+  if (!/^uploads\//i.test(s)) return s;
+  const m = /^uploads\/+(.+)\.(jpe?g|png|webp)$/i.exec(s);
+  return m ? 'thumbs/240/' + m[1] + '.webp' : s;
+}
+
 /* ---------------- 图片查看器：多图 / 缩放 / 左右滑动 ---------------- */
 /* 2026-11-12 第三版：
    · 手机滑动改成真正的「轮播」：拖动时三页一起跟手走，左右两张各露一半，
@@ -924,7 +934,8 @@ function thumbsNode(images) {
   const w = h('div', { class: 'thumbs', dataset: { vg: uid('vg') } });
   images.forEach(function (src, i) {
     w.appendChild(h('img', {
-      class: 'thumb', src: imgSrc(src), alt: '', loading: 'lazy',
+      class: 'thumb', src: thumbSrc(src), alt: '', loading: 'lazy', decoding: 'async',
+      onerror: function () { if (this.dataset.fb) return; this.dataset.fb = '1'; this.src = imgSrc(src); },
       onclick: function (e) { openViewer(images, i, e.currentTarget); }
     }));
   });

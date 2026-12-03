@@ -12,3 +12,4 @@ backups/
 # 编辑备份
 *.bak-*
 *.bak
+node_modules

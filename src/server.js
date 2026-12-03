@@ -588,6 +588,24 @@ const IMG_EXT = { jpeg: 'jpg', jpg: 'jpg', png: 'png', webp: 'webp' };
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '30d', immutable: true, fallthrough: false, index: false }));
+/* 缩略图：/thumbs/240/<同样的相对路径>.webp，由 scripts/make_thumb.py 生成。
+   上传时异步补一张，历史图用 scripts/make_thumbs.py 批量补。
+   生成失败不报错——前端 onerror 会回退原图。 */
+const THUMB_DIR = process.env.THUMB_DIR || path.resolve(__dirname, '..', 'data', 'thumbs');
+if (!fs.existsSync(THUMB_DIR)) fs.mkdirSync(THUMB_DIR, { recursive: true });
+app.use('/thumbs', express.static(THUMB_DIR, { maxAge: '30d', immutable: true, fallthrough: false, index: false }));
+
+function makeThumb(sub, name) {
+  try {
+    const src = path.join(UPLOAD_DIR, sub, name);
+    const dst = path.join(THUMB_DIR, '240', sub, name.replace(/\.(jpe?g|png|webp)$/i, '.webp'));
+    const cp = require('child_process').spawn('/usr/bin/python3',
+      [path.join(__dirname, '..', 'scripts', 'make_thumb.py'), src, dst, '240'],
+      { stdio: 'ignore', detached: true });
+    cp.on('error', function () {});
+    cp.unref();
+  } catch (_) { /* 出图失败不影响上传 */ }
+}
 
 app.post('/api/upload', requireAuth, (req, res) => {
   const dataUrl = (req.body || {}).dataUrl;
@@ -608,6 +626,7 @@ app.post('/api/upload', requireAuth, (req, res) => {
 
   const name = `${Date.now().toString(36)}${crypto.randomUUID().slice(0, 8)}.${IMG_EXT[m[1]]}`;
   fs.writeFileSync(path.join(dir, name), buf);
+  makeThumb(sub, name);
 
   const url = `/uploads/${sub}/${name}`;
   log(req.actor.id, 'img.upload', `${url} ${Math.round(buf.length / 1024)}KB`);
