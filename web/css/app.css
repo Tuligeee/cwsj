@@ -2282,6 +2282,88 @@ table.tbl th.num, table.tbl td.num { text-align: center; }
 }
 .img-pv .img-pv-del{position:absolute;top:2px;right:2px;z-index:2;}
 
+/* ---- 视频（2026-12-03）：和图片同一排格子，视频带封面 + 时长 + 播放角标 ---- */
+.img-pv.is-vid{background:#0D1117;}
+.img-pv .vid-dur,.thumb .vid-dur{
+  position:absolute;right:3px;bottom:3px;z-index:2;
+  background:rgba(8,10,14,.72);color:#fff;font-size:9.5px;line-height:1.4;
+  padding:0 4px;border-radius:4px;letter-spacing:.2px;
+}
+.img-pv .vid-play,.thumb .vid-play{
+  position:absolute;inset:0;z-index:1;display:flex;align-items:center;justify-content:center;
+  color:#fff;pointer-events:none;
+}
+/* 播放角标统一做成「黑底圆形 + 白三角」：不管封面是亮是暗都看得清 */
+.img-pv .vid-play svg,.thumb .vid-play svg{
+  width:22px;height:22px;padding:6px;box-sizing:content-box;color:#fff;
+  background:rgba(8,10,14,.52);border-radius:50%;
+  filter:drop-shadow(0 1px 3px rgba(0,0,0,.4));
+}
+.img-add-vid .img-add-plus svg{width:15px;height:15px;display:block;}
+.img-pv .vid-pend{
+  position:absolute;inset:0;z-index:1;background:#11151D;color:#fff;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;
+}
+/* 视频控制条：时长 + 旋转，放在格子下面单独一行（78px 里塞不下） */
+.vid-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;}
+.vid-bar-t{font-size:11.5px;color:var(--text-3);}
+.vid-bar button{
+  height:22px;padding:0 9px;border-radius:6px;cursor:pointer;
+  border:1px solid var(--line);background:var(--panel);color:var(--text-2);font-size:11.5px;
+}
+.vid-bar button:hover{border-color:var(--brand);color:var(--brand);}
+.img-pv.is-vid .vid-pend{z-index:3;}
+.vid-pend-t{font-size:10px;line-height:1.3;opacity:.86;}
+.vid-pend-p{font-size:10.5px;line-height:1.3;font-weight:700;}
+
+.thumb-vid{position:relative;background:#0D1117;overflow:hidden;}
+.thumb-vid img{width:100%;height:100%;object-fit:cover;display:block;}
+.thumb-vid .vid-play svg{width:18px;height:18px;padding:5px;}
+
+/* 到期被 45 天清理删掉：占位，不裂图也不报错 */
+.thumb.is-gone{position:relative;background:var(--panel-3);}
+.thumb.is-gone img{opacity:0;}
+.thumb.is-gone::after{
+  content:"已过期";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  font-size:10px;color:var(--text-3);
+}
+
+/* 记录行里的视频角标（26px） */
+.rec-thumb-vid{
+  position:relative;display:inline-flex;align-items:center;justify-content:center;
+  background:#11151D;color:#fff;overflow:hidden;
+}
+.rec-thumb-vid .vid-play{position:absolute;inset:0;}
+.rec-thumb-vid .vid-play svg{width:11px;height:11px;}
+/* 26px 里塞不下时长，只留播放角标；时长在展开后的媒体区和 title 里 */
+.rec-thumb-vid .vid-dur{display:none;}
+
+/* ---- 全屏播放器 ---- */
+.vp{position:fixed;inset:0;z-index:9999;background:#000;display:flex;align-items:center;justify-content:center;}
+.vp-v{width:100%;max-width:100%;max-height:100%;background:#000;}
+.vp-close{
+  position:absolute;top:12px;right:12px;z-index:2;width:38px;height:38px;border-radius:50%;border:0;cursor:pointer;
+  background:rgba(255,255,255,.14);color:#fff;font-size:22px;line-height:1;
+  display:flex;align-items:center;justify-content:center;
+}
+.vp-close:hover{background:rgba(255,255,255,.26);}
+
+/* 播放器左上角工具栏：旋转 + 下载（2026-12-03） */
+.vp-bar{position:absolute;top:12px;left:12px;z-index:2;display:flex;gap:6px;}
+.vp-bar.is-busy{opacity:.55;pointer-events:none;}
+.vp-btn{
+  display:inline-flex;align-items:center;gap:5px;height:34px;padding:0 12px;
+  border-radius:17px;border:1px solid rgba(255,255,255,.16);background:rgba(18,22,30,.62);
+  color:#fff;font-size:12.5px;line-height:1;text-decoration:none;cursor:pointer;
+  -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+}
+.vp-btn:hover{background:rgba(44,50,62,.82);}
+.vp-btn-ico{display:flex;align-items:center;justify-content:center;font-size:14px;line-height:1;}
+@media (max-width:900px){
+  .vp-btn{height:32px;padding:0 10px;font-size:12px;}
+  .vp-bar{top:10px;left:10px;gap:5px;}
+}
+
 /* ---- 添加图片面板 ---- */
 .add-img{display:block;}
 .add-img-drop{

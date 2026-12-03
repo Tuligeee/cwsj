@@ -633,6 +633,193 @@ app.post('/api/upload', requireAuth, (req, res) => {
   res.json({ ok: true, url, size: buf.length });
 });
 
+/* ---------------- 视频上传（2026-12-03） ----------------
+   与图片不同，视频走裸流直传：前端 POST application/octet-stream，文件名/类型放请求头。
+   理由：仓库没有 multer 依赖，base64 会把 200MB 撑成 267MB 并整块进内存。
+   拿到原片后：ffprobe 校验时长 → ffmpeg 转 720p H.264 → 截首帧做封面 → 删原片。
+   服务器只有 2 核 1.6G，转码全局串行 1 个；排队超过 5 个直接让门店稍后再传。 */
+const TMP_DIR = process.env.TMP_DIR || path.resolve(__dirname, '..', 'data', 'tmp');
+const VIDEO_MAX_SRC = 200 * 1024 * 1024;
+const VIDEO_MAX_SEC = 60;
+const FFMPEG = process.env.FFMPEG_BIN || '/usr/bin/ffmpeg';
+const FFPROBE = process.env.FFPROBE_BIN || '/usr/bin/ffprobe';
+if (!fs.existsSync(TMP_DIR)) fs.mkdirSync(TMP_DIR, { recursive: true });
+
+let _vBusy = 0;
+const _vQueue = [];
+function videoSlot(fn) {
+  return new Promise(function (resolve, reject) {
+    const run = function () {
+      _vBusy++;
+      Promise.resolve().then(fn).then(resolve, reject).finally(function () {
+        _vBusy--;
+        const n = _vQueue.shift();
+        if (n) n();
+      });
+    };
+    /* 排队上限 5：再多就别让门店干等了，直接说"稍后再传" */
+    if (_vBusy === 0 && !_vQueue.length) run();
+    else if (_vQueue.length >= 5) reject(Object.assign(new Error('前面还有 5 个视频在转，请稍后再传'), { code: 'VIDEO_BUSY' }));
+    else _vQueue.push(run);
+  });
+}
+
+function ffrun(bin, args) {
+  return new Promise(function (resolve, reject) {
+    const cp = require('child_process').spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '', err = '';
+    cp.stdout.on('data', function (d) { out += d; });
+    cp.stderr.on('data', function (d) { err += d; });
+    cp.on('error', function (e) { reject(e); });
+    cp.on('close', function (code) {
+      if (code === 0) return resolve(out);
+      reject(new Error((err || out || ('ffmpeg 退出码 ' + code)).slice(-300)));
+    });
+  });
+}
+
+function probeDuration(file) {
+  return ffrun(FFPROBE, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', file])
+    .then(function (out) { const d = parseFloat(String(out).trim()); return isFinite(d) ? d : 0; });
+}
+
+/* 读容器里的旋转矩阵（度）。读不到就当 0 —— 手机片子可能没有这一项。 */
+function probeRotation(file) {
+  return ffrun(FFPROBE, ['-v', 'error', '-select_streams', 'v:0',
+    '-show_entries', 'stream_side_data=rotation', '-of', 'default=nw=1:nk=1', file])
+    .then(function (out) {
+      const lines = String(out).split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+      const n = parseFloat(lines[0]);
+      return isFinite(n) ? n : 0;
+    })
+    .catch(function () { return 0; });
+}
+
+app.post('/api/upload/video', requireAuth,
+  express.raw({ type: ['video/*', 'application/octet-stream'], limit: '210mb' }),
+  function (req, res) {
+    const buf = req.body;
+    if (!Buffer.isBuffer(buf) || buf.length < 1024) return res.status(400).json({ ok: false, msg: '视频内容为空' });
+    /* 磁盘兜底：剩不到 2G 就别再收视频了。没配额的情况下，这是唯一能挡住"写到爆盘"的闸。 */
+    try {
+      const st = fs.statfsSync(TMP_DIR);
+      if (st.bavail * st.bsize < 2 * 1024 * 1024 * 1024) {
+        return res.status(507).json({ ok: false, msg: '服务器存储空间不足，视频暂时无法上传，请联系管理员' });
+      }
+    } catch (_) { /* 取不到就放行，别把正常上传卡死 */ }
+    if (buf.length > VIDEO_MAX_SRC) return res.status(413).json({ ok: false, msg: '视频超过 200MB，请拍短一点' });
+
+    const stamp = Date.now().toString(36) + crypto.randomUUID().slice(0, 8);
+    const src = path.join(TMP_DIR, stamp + '.src');
+    try { fs.writeFileSync(src, buf); } catch (e) { return res.status(500).json({ ok: false, msg: '临时文件写入失败' }); }
+
+    (async function () {
+      const cleanup = function () { try { if (fs.existsSync(src)) fs.unlinkSync(src); } catch (_) {} };
+      try {
+        const dur = await probeDuration(src).catch(function () { return 0; });
+        if (!dur) return res.status(400).json({ ok: false, msg: '读不出视频时长，请用手机相册重拍（或换个格式）' });
+        if (dur > VIDEO_MAX_SEC + 1) {
+          return res.status(400).json({ ok: false, msg: '视频 ' + Math.round(dur) + ' 秒，超过 ' + VIDEO_MAX_SEC + ' 秒，请重拍' });
+        }
+
+        const now = new Date();
+        const sub = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
+        const dir = path.join(UPLOAD_DIR, sub);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        const name = stamp + '.mp4';
+        const dst = path.join(dir, name);
+        const poster = path.join(dir, stamp + '.jpg');
+
+        await videoSlot(async function () {
+          /* scale=-2 保证高度偶数；autorotate 默认开，iPhone 竖拍不会躺倒 */
+          await ffrun(FFMPEG, [
+            '-hide_banner', '-loglevel', 'error', '-y', '-i', src,
+            '-vf', "scale='min(1280,iw)':-2",
+            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27',
+            '-profile:v', 'high', '-level', '4.0', '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac', '-b:a', '64k', '-ac', '1',
+            '-movflags', '+faststart', dst,
+          ]);
+          await ffrun(FFMPEG, [
+            '-hide_banner', '-loglevel', 'error', '-y', '-ss', '0.3', '-i', dst,
+            '-frames:v', '1', '-vf', "scale='min(640,iw)':-2", poster,
+          ]).catch(function () { /* 封面失败不算失败，前端退化成黑块 + 时长 */ });
+        });
+
+        const size = fs.statSync(dst).size;
+        const url = `/uploads/${sub}/${name}`;
+        log(req.actor.id, 'video.upload',
+          `${url} ${Math.round(buf.length / 1048576)}MB→${Math.round(size / 1048576)}MB ${Math.round(dur)}s`);
+        res.json({ ok: true, url, poster: `/uploads/${sub}/${stamp}.jpg`, duration: Math.round(dur * 10) / 10, size });
+      } catch (e) {
+        const busy = e && e.code === 'VIDEO_BUSY';
+        console.error('video.upload.fail', (e && e.message) || e);
+        res.status(busy ? 429 : 500).json({ ok: false, msg: busy ? e.message : '视频处理失败，请重试或换个视频' });
+      } finally {
+        cleanup();
+      }
+    })();
+  });
+
+/* 旋转已上传的视频（2026-12-03）：手机上偶尔拍出"像素倒着但没写旋转元数据"的片子，
+   ffmpeg 无从判断哪边是上，只能让人点一下。
+   做法：按 90/180/270 重新转一份**新文件名**的视频（同 URL 会撞 30 天强缓存），
+   旧文件不动，等 45 天清理收走。不重新上传，只重转。 */
+app.post('/api/upload/video/rotate', requireAuth, function (req, res) {
+  const url = String((req.body && req.body.url) || '');
+  const deg = Number(req.body && req.body.deg);
+  if ([90, 180, 270].indexOf(deg) < 0) return res.status(400).json({ ok: false, msg: '旋转角度只能是 90 / 180 / 270' });
+
+  const rel = url.replace(/^\/+/, '');
+  if (!/^uploads\/\d{6}\/[A-Za-z0-9_-]+\.mp4$/.test(rel)) {
+    return res.status(400).json({ ok: false, msg: '不是本站的视频' });
+  }
+  const src = path.resolve(UPLOAD_DIR, rel.slice('uploads/'.length));
+  if (src.indexOf(path.resolve(UPLOAD_DIR) + path.sep) !== 0) {
+    return res.status(400).json({ ok: false, msg: '路径非法' });
+  }
+  if (!fs.existsSync(src)) return res.status(404).json({ ok: false, msg: '视频不存在或已过保留期' });
+
+  const sub = path.basename(path.dirname(src));
+  const dir = path.dirname(src);
+  const stamp = Date.now().toString(36) + crypto.randomUUID().slice(0, 8);
+  const dst = path.join(dir, stamp + '.mp4');
+  const poster = path.join(dir, stamp + '.jpg');
+
+  (async function () {
+    try {
+      /* 只改容器里的旋转矩阵，`-c copy` 不重编码：画面一帧没动，画质零损失，几十毫秒完成。
+         这是相机、手机相册和播放器通用的做法（视频流本来就带方向元数据）。
+         重复点就是角度累加：读当前矩阵 + deg，写回绝对值。 */
+      const cur = await probeRotation(src);
+      let next = (((cur + deg) % 360) + 360) % 360;
+      if (next > 180) next -= 360;
+      await videoSlot(async function () {
+        await ffrun(FFMPEG, [
+          '-hide_banner', '-loglevel', 'error', '-y',
+          '-display_rotation', String(next), '-i', src,
+          '-c', 'copy', '-movflags', '+faststart', dst,
+        ]);
+        /* 封面要按"显示方向"出图：ffmpeg 解码时会自己套用矩阵（autorotate），所以这一步是正的 */
+        await ffrun(FFMPEG, [
+          '-hide_banner', '-loglevel', 'error', '-y', '-ss', '0.3', '-i', dst,
+          '-frames:v', '1', '-vf', "scale='min(640,iw)':-2", poster,
+        ]).catch(function () {});
+      });
+      const dur = await probeDuration(dst).catch(function () { return 0; });
+      const outUrl = `/uploads/${sub}/${stamp}.mp4`;
+      log(req.actor.id, 'video.rotate', `${rel} → ${outUrl} ${deg}°`);
+      res.json({ ok: true, url: outUrl, poster: `/uploads/${sub}/${stamp}.jpg`, duration: Math.round(dur * 10) / 10, size: fs.statSync(dst).size });
+    } catch (e) {
+      try { if (fs.existsSync(dst)) fs.unlinkSync(dst); } catch (_) {}
+      try { if (fs.existsSync(poster)) fs.unlinkSync(poster); } catch (_) {}
+      const busy = e && e.code === 'VIDEO_BUSY';
+      console.error('video.rotate.fail', (e && e.message) || e);
+      res.status(busy ? 429 : 500).json({ ok: false, msg: busy ? e.message : '旋转失败，请重试' });
+    }
+  })();
+});
+
 /* ---------------- 管理员后台：门店与人员账号 ----------------
    后台 UI 早就有「+ 新增门店 / + 新增人员账号」和登录账号、登录密码输入框，
    但旧实现只把数据 push 进前端 state，users 表里没有记录 → 新建的号根本登不进去。
@@ -844,7 +1031,7 @@ const _recId = () => 'R' + Date.now().toString(36) + Math.random().toString(36).
 /* 提交/修改完成：只动 records 这一条 */
 app.post('/api/record/submit', requireAuth, (req, res) => {
   if (!req.actor.isStore) return res.status(403).json({ ok: false, msg: '只有门店账号可以提交任务' });
-  const { taskId, periodKey, text, images, links } = req.body || {};
+  const { taskId, periodKey, text, images, links, videos } = req.body || {};
   if (!taskId || !periodKey) return res.status(400).json({ ok: false, msg: '缺少任务或周期标识' });
   if (!String(text || '').trim()) return res.status(400).json({ ok: false, msg: '请填写完成说明' });
 
@@ -878,7 +1065,7 @@ app.post('/api/record/submit', requireAuth, (req, res) => {
 
   /* 2026-11-13：前端 30 张，服务端还写死 6 张 → 门店传 21 张只存 6 张（苏州一店反馈）。对齐到 30。
      2026-11-16：超限不再静默截断——截断会让门店以为交上了（旧版正是如此），改成直接拒绝并说清楚收到几张。 */
-  const MAX_IMAGES = 30, MAX_LINKS = 30;
+  const MAX_IMAGES = 30, MAX_LINKS = 30, MAX_VIDEOS = 1;
   if (Array.isArray(images) && images.length > MAX_IMAGES) {
     return res.status(400).json({
       ok: false,
@@ -891,11 +1078,38 @@ app.post('/api/record/submit', requireAuth, (req, res) => {
       msg: '一次最多 ' + MAX_LINKS + ' 个链接（本次收到 ' + links.length + ' 个），请删掉多余的再提交',
     });
   }
+  if (Array.isArray(videos) && videos.length > MAX_VIDEOS) {
+    return res.status(400).json({
+      ok: false,
+      msg: '一次最多 ' + MAX_VIDEOS + ' 个视频，请删掉多余的再提交',
+    });
+  }
+  /* 视频（2026-12-03）：只认本站转码落盘的 uploads/*.mp4 + 同目录封面 jpg，别的一律丢掉，
+     避免有人把任意外链塞进记录里。
+     ⚠️ 旧缓存页面（v1.2.0 之前）提交时 body 里没有 videos 字段 —— 那不是"用户删光了"，
+     必须原样保留库里的视频，否则门店改一次提交就把已传的视频抹掉（图片丢过一回）。 */
+  const hasVideos = Object.prototype.hasOwnProperty.call(req.body || {}, 'videos');
+  let vids = null;
+  if (hasVideos) {
+    vids = (Array.isArray(videos) ? videos : []).slice(0, MAX_VIDEOS).map(function (v) {
+      const u = String((v && v.url) || '').replace(/^\/+/, '');
+      const p = String((v && v.poster) || '').replace(/^\/+/, '');
+      return {
+        url: /^uploads\/[A-Za-z0-9_\-./]+\.mp4$/i.test(u) ? u : '',
+        poster: /^uploads\/[A-Za-z0-9_\-./]+\.jpe?g$/i.test(p) ? p : '',
+        duration: Math.max(0, Math.round(Number(v && v.duration) || 0)),
+        size: Math.max(0, Math.round(Number(v && v.size) || 0)),
+      };
+    }).filter(function (v) { return v.url; });
+  }
   const payload = {
     text: String(text).trim(),
     images: Array.isArray(images) ? images.slice(0, MAX_IMAGES) : [],
     links: Array.isArray(links) ? links.slice(0, MAX_LINKS) : [],
   };
+  /* vids === null 表示旧页面没带这个字段：payload 里干脆不放 videos，
+     Object.assign 就不会覆盖已有值 */
+  if (vids) payload.videos = vids;
 
   if (!Array.isArray(state.records)) state.records = [];
   const idx = state.records.findIndex((r) => r.taskId === taskId && r.storeId === storeId && r.periodKey === key);

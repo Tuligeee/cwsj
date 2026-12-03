@@ -670,10 +670,15 @@ async function submitDone(taskId, storeId, key, payload) {
   if (!t) return null;
   /* 服务端模式：走原子接口。整份覆盖在并发下会互相冲掉（实测丢数据） */
   if (window.__SERVER_MODE && window.Api) {
-    const r = await Api.submitRecord({
+    const body = {
       taskId, periodKey: key,
       text: payload.text, images: payload.images || [], links: payload.links || [],
-    });
+    };
+    /* 视频（2026-12-03）：调用方没带 videos 就不放进 body。
+       旧缓存页面（v1.2.0 之前）正是这种 —— 服务端会保留库里已有的视频，
+       否则门店改一次提交就把已传的视频抹掉了。 */
+    if (Array.isArray(payload.videos)) body.videos = payload.videos;
+    const r = await Api.submitRecord(body);
     if (!Array.isArray(state.records)) state.records = [];
     const i = state.records.findIndex(x => x.taskId === taskId && x.storeId === storeId && x.periodKey === key);
     if (i >= 0) state.records[i] = r.record; else state.records.push(r.record);

@@ -1,0 +1,9 @@
+[Unit]
+Description=每天 03:30 清理 45 天前的门店图片/视频（正式）
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

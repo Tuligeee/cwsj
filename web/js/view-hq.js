@@ -1483,7 +1483,7 @@ function openCellDetail(t, storeId, cell) {
     ]),
     rec ? h('div', { class: 'mt14' }, [
       h('div', { class: 'fhint', style: { margin: '0 0 6px' }, text: '门店提交内容（' + (rec.by || '') + ' · ' + ymdhm(rec.doneAt) + (rec.late ? ' · 逾期提交' : '') + '）' }),
-      h('div', { class: 'done-box' }, [h('div', { class: 'db-c', text: rec.text || '（未填写说明）' }), thumbsNode(rec.images), linksNode(rec.links)])
+      h('div', { class: 'done-box' }, [h('div', { class: 'db-c', text: rec.text || '（未填写说明）' }), mediaNode(rec.images, rec.videos), linksNode(rec.links)])
     ]) : h('div', { class: 'mt14' }, [
       h('div', { class: 'empty', style: { padding: '26px' } }, [
         h('span', { class: 'eico' }, cell && cell.status === 'overdue' ? '⏰' : '🕓'),

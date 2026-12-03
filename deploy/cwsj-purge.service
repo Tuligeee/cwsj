@@ -1,0 +1,12 @@
+[Unit]
+Description=CWSJ 媒体清理（uploads/thumbs 45 天，tmp 24 小时）
+After=network.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/cwsj
+Environment=UPLOAD_DIR=/opt/cwsj/data/uploads
+Environment=THUMB_DIR=/opt/cwsj/data/thumbs
+Environment=TMP_DIR=/opt/cwsj/data/tmp
+Environment=DB_PATH=/opt/cwsj/data/cwsj.db
+ExecStart=/opt/node-v22.14.0-linux-x64/bin/node /opt/cwsj/scripts/purge_media.js

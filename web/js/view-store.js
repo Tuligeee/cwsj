@@ -76,7 +76,7 @@ function renderTaskCard(item, opts) {
       ]),
       r.text ? h('div', { class: 'db-c', text: r.text }) : null
     ]);
-    const ri = thumbsNode(r.images);
+    const ri = mediaNode(r.images, r.videos);
     if (ri) box.appendChild(ri);
     const rl = linksNode(r.links);
     if (rl) box.appendChild(rl);
@@ -145,10 +145,12 @@ function openDoneModal(item, onDone) {
   const text = textareaNode({ placeholder: '填写完成情况说明，例如：已完成全部 3 台机器自检，2 号机出卡偶发延迟已报修。', rows: '4' });
   if (editing && editing.text) text.value = editing.text;
   const images = (editing && Array.isArray(editing.images)) ? editing.images.slice() : [];
+  const videos = (editing && Array.isArray(editing.videos)) ? editing.videos.slice() : [];
   const links = (editing && Array.isArray(editing.links))
     ? editing.links.map(l => ({ title: l.title || '', url: l.url || '' }))
     : [];
-  const up = imgUploader(images, null, 30);
+  /* 图片和视频共用同一个媒体区：一个格子阵列，图片在前、视频在后 */
+  const up = imgUploader(images, null, 30, videos);
   const le = linkEditor(links, null);
   const requireImg = (t.priority >= 4);
 
@@ -166,9 +168,9 @@ function openDoneModal(item, onDone) {
         h('div', { class: 'db-c' }, t.content || '（无详细说明）')
       ]),
       fgroup('完成说明', text, null, true),
-      fgroup('图片凭证', up, requireImg ? '该任务重要程度 ' + t.priority + ' 星，建议上传现场照片' : null),
+      fgroup('图片 / 视频凭证', up, requireImg ? '该任务重要程度 ' + t.priority + ' 星，建议上传现场照片或视频' : null),
       fgroup('相关链接（可选）', le, '可填写报表、工单、在线文档等链接'),
-      editing ? h('div', { class: 'fhint', style: { margin: '6px 0 0' }, text: '本次是对 ' + ymdhm(editing.doneAt) + ' 那次提交的修改，原有说明和图片已带出，删掉的内容不会保留' }) : null
+      editing ? h('div', { class: 'fhint', style: { margin: '6px 0 0' }, text: '本次是对 ' + ymdhm(editing.doneAt) + ' 那次提交的修改，原有说明、图片和视频已带出，删掉的内容不会保留' }) : null
     ]),
     footer: [
       h('button', { class: 'btn', onclick: () => inst.close() }, '取消'),
@@ -177,7 +179,7 @@ function openDoneModal(item, onDone) {
           const txt = text.value.trim();
           if (!txt) { toast('请填写完成说明', 'err'); return; }
           try {
-            await submitDone(t.id, me.id, item.key, { text: txt, images: images.slice(), links: links.filter(l => l.url) });
+            await submitDone(t.id, me.id, item.key, { text: txt, images: images.slice(), links: links.filter(l => l.url), videos: videos.slice() });
             inst.close();
             toast(editing ? '已保存修改' : ('提交成功' + (item.status === 'overdue' ? '（本次为逾期补交）' : '')), 'ok');
             onDone && onDone();
@@ -419,6 +421,15 @@ function openStoreTaskDetail(t, item, opt) {
         onclick: (ev) => { ev.stopPropagation(); openViewer(imgs, i, ev.currentTarget); }
       })));
       if (imgs.length > 3) thumbs.appendChild(h('span', { class: 'rec-more-n', text: '+' + (imgs.length - 3) }));
+      /* 视频：一格播放角标，点开就是播放器（2026-12-03） */
+      const rv = (r.rec && Array.isArray(r.rec.videos)) ? r.rec.videos : [];
+      rv.forEach(v => {
+        if (!v || !v.url) return;
+        thumbs.appendChild(h('span', {
+          class: 'rec-thumb rec-thumb-vid', title: '看视频 ' + fmtSec(v.duration),
+          onclick: (ev) => { ev.stopPropagation(); openPlayer(v.url, v.poster); }
+        }, [h('span', { class: 'vid-play', html: VID_PLAY_SVG }), h('span', { class: 'vid-dur', text: fmtSec(v.duration) })]));
+      });
 
       const row = h('div', { class: 'rec-row' }, [
         h('div', { class: 'rec-l' }, [
@@ -439,7 +450,7 @@ function openStoreTaskDetail(t, item, opt) {
       if (r.rec) {
         const more = h('div', { class: 'rec-full' }, [
           h('div', { class: 'rec-full-t', text: r.rec.text || '（无说明）' }),
-          thumbsNode(r.rec.images),
+          mediaNode(r.rec.images, r.rec.videos),
           linksNode(r.rec.links)
         ]);
         more.style.display = 'none';

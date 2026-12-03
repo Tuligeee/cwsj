@@ -150,6 +150,44 @@
       if (typeof window.__refreshAfterServerWrite === 'function') window.__refreshAfterServerWrite();
     },
 
+    /* 视频上传（2026-12-03）：裸流 + XHR。
+       用 XHR 不用 fetch，是因为只有它能拿到上传进度；200MB 原片 base64 会变 267MB。
+       服务端转码完成后才返回，成功时给 { url, poster, duration, size }。 */
+    uploadVideo(file, onProgress) {
+      return new Promise(function (resolve, reject) {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', BASE + '/api/upload/video');
+        xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+        if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+        xhr.upload.addEventListener('progress', function (e) {
+          if (e.lengthComputable && onProgress) onProgress(Math.round((e.loaded / e.total) * 100));
+        });
+        xhr.addEventListener('load', function () {
+          let data = null;
+          try { data = JSON.parse(xhr.responseText); } catch (_) {}
+          if (xhr.status >= 200 && xhr.status < 300 && data && data.ok) {
+            data.url = String(data.url || '').replace(/^\/+/, '');
+            data.poster = String(data.poster || '').replace(/^\/+/, '');
+            return resolve(data);
+          }
+          if (xhr.status === 401) setToken('');
+          reject(new Error((data && data.msg) || ('上传失败（' + xhr.status + '）')));
+        });
+        xhr.addEventListener('error', function () { reject(new Error('连不上服务器，请检查网络')); });
+        xhr.addEventListener('abort', function () { reject(new Error('上传已取消')); });
+        xhr.send(file);
+      });
+    },
+
+    /* 旋转已上传的视频（2026-12-03）：服务端重转一份新文件，不重新上传 */
+    async rotateVideo(url, deg) {
+      const r = await request('POST', '/api/upload/video/rotate', { url, deg });
+      if (!r || !r.url) throw new Error('旋转返回异常');
+      r.url = String(r.url).replace(/^\/+/, '');
+      r.poster = String(r.poster || '').replace(/^\/+/, '');
+      return r;
+    },
+
     async uploadImage(dataUrl) {
       const r = await request('POST', '/api/upload', { dataUrl });
       if (!r || !r.url) throw new Error('上传返回异常');
