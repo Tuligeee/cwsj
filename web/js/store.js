@@ -106,6 +106,10 @@ function logout() {
 }
 const isStore = () => !!me && me.type === 'store';
 const isHq = () => !!me && me.type === 'hq';
+/* 门店侧页面（旧版式）对两种身份都成立：老的门店账号 + 新的人员账号。
+   2026-12-14：人员体系上线后店长改走人员账号，若只判 type==='store'，
+   这批人就落到人员版表格页 —— 现在两边统一按「门店侧」渲染。 */
+const isStoreSide = () => isStore() || (typeof isStaffUser === 'function' && isStaffUser());
 const isCommittee = () => isHq() && !!me.committee;
 /* 人事权限并入管理员：管理员自带通讯录维护权；部门为「人事部」的人自动具备 */
 const isHR = () => isHq() && (!!me.admin || me.dept === '人事部');

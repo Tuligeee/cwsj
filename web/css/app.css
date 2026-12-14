@@ -626,12 +626,13 @@ table.tbl th.num, table.tbl td.num { text-align: center; }
      （2026-11-16：工作台在手机上收进「更多」，不占底部导航） */
   .nav-item[data-nav="demands"],
   .nav-item[data-nav="mystats"],
+  .nav-item[data-nav="staff-log"],
   .nav-item[data-nav="hq-contacts"],
   .nav-item[data-nav="hq-stats"],
   .nav-item[data-nav="admin"],
   .nav-item[data-nav="workbench"]{display:none;}
-  /* 人员身份只有 3 项，手机上放得下，工作台不该被藏（2026-11-30） */
-  body.staff-mode .nav-item[data-nav="workbench"]{display:flex;}
+  /* 2026-12-14：人员身份回到旧版式后，「更多」入口重新有了，
+     工作台跟门店账号一样收进「更多」，手机上不再单独占一个 tab（原 11-30 的放行取消） */
   /* 项少的时候居中排列，别把 2 个 tab 拉成各占一半 */
   .side-nav{justify-content:center;}
   .nav-item{flex:0 1 110px; min-width:86px;}

@@ -112,33 +112,46 @@ function isStaffUser() { return !!(me && me.type === 'staff' && !me.isHq); }
 function hasCap(c) { return !!(me && Array.isArray(me.caps) && me.caps.indexOf(c) >= 0); }
 
 function staffRoutes() {
+  /* 2026-12-14：门店端整页回到旧版式 —— 路由 id 与门店账号完全一致（tasks / demands / mystats / more），
+     页面直接复用 PAGE_STORE，人员身份只用来按 caps 决定显示哪些入口。
+     这样店长、管理组、技术、店员看到的都是同一套卡片式「我的任务」。 */
   const groups = [];
   if (hasCap('store.tasks.view')) {
-    groups.push({ g: '我的任务', items: [{ id: 'staff-tasks', label: '我的任务', iconKey: 'checklist' }] });
+    groups.push({ g: '我的任务', items: [{
+      id: 'tasks', label: '我的任务', iconKey: 'checklist',
+      children: [
+        { period: 'today', label: '今日' },
+        { period: 'week', label: '本周' },
+        { period: 'month', label: '本月' },
+        { period: 'once', label: '专项' },
+        { period: 'all', label: '全部' }
+      ]
+    }] });
   }
-  /* 门店协同/公司这两组只有店长有（caps 里带 store.demand / store.stats / store.log） */
   const coop = [];
-  if (hasCap('store.demand')) coop.push({ id: 'staff-demands', label: '门店提需', iconKey: 'hand' });
-  if (coop.length) groups.push({ g: '门店协同', items: coop });
-  const company = [];
-  if (hasCap('contacts')) company.push({ id: 'contacts', label: '通讯录', iconKey: 'book' });
-  if (hasCap('store.stats')) company.push({ id: 'staff-stats', label: '数据统计与考核', iconKey: 'chart' });
-  if (hasCap('store.log')) company.push({ id: 'staff-log', label: '系统日志', iconKey: 'shield' });
-  if (company.length) groups.push({ g: '公司', items: company });
+  if (hasCap('store.demand')) coop.push({ id: 'demands', label: '我的提需', iconKey: 'inbox' });
+  if (hasCap('contacts')) coop.push({ id: 'contacts', label: '通讯录', iconKey: 'book' });
+  if (coop.length) groups.push({ g: '需求与协同', items: coop });
+  const data = [];
+  if (hasCap('store.stats')) data.push({ id: 'mystats', label: '我的数据', iconKey: 'chart' });
+  /* 系统日志是人员体系新加的能力，旧版式里没有；保留，放在数据组末尾 */
+  if (hasCap('store.log')) data.push({ id: 'staff-log', label: '系统日志', iconKey: 'shield' });
+  if (data.length) groups.push({ g: '数据', items: data });
+  groups.push({ g: '更多', items: window.innerWidth <= 900 ? [{ id: 'more', label: '更多', iconKey: 'more' }] : [] });
   if (hasCap('workbench')) {
     groups.push({ g: '工具', items: [{ id: 'workbench', label: '工作台', iconKey: 'grid' }] });
   }
   return groups;
 }
 function landingRoute() {
-  if (isStaffUser()) return hasCap('store.tasks.view') ? 'staff-tasks' : 'workbench';
+  if (isStaffUser()) return hasCap('store.tasks.view') ? 'tasks' : 'workbench';
   return isStore() ? 'tasks' : 'hq-tasks';
 }
 
 /* ---------------- 导航徽标 ---------------- */
 function navBadge(id) {
   if (!me) return 0;
-  if (isStore()) {
+  if (isStoreSide()) {
     /* 合并成一个「我的任务」入口后，徽标 = 今日 + 逾期未完成 的数量 */
     if (id === 'tasks') {
       const b = storeBuckets(me.id, new Date());
@@ -263,11 +276,11 @@ function applyDeepLink() {
     const hit = state.tasks.find(t => t.id === id);
     if (hit && hit.redacted) { toast('这条任务你没有查看权限', 'err'); return; }
     if (!hit) {
-      const storeSide0 = isStore();
+      const storeSide0 = isStoreSide();
       if (!storeSide0) { toast('任务不存在或你没有查看权限', 'err'); return; }
     }
   }
-  const storeSide = isStore();
+  const storeSide = isStoreSide();
   try {
     go(kind === 'task' ? (storeSide ? 'tasks' : 'hq-tasks') : (storeSide ? 'demands' : 'hq-demands'));
   } catch (e) { return; }
@@ -405,14 +418,14 @@ function go(id, silent) {
   const t = PAGE_TITLE[id] || ['工作台', ''];
   $('#page-title').textContent = t[0];
   $('#page-sub').textContent = t[1]
-    + (isStore() ? '（' + me.name + '）' : '')
+    + (isStoreSide() ? '（' + me.name + '）' : '')
     + '　·　' + ymd(new Date()) + ' ' + WD_CN[isoWeekday(new Date()) - 1];
 
   const content = clear($('#content'));
   let node = null;
   try {
     node = isStaffUser()
-      ? (PAGE_STAFF[id] ? PAGE_STAFF[id]() : null)
+      ? (PAGE_STORE[id] ? PAGE_STORE[id]() : (PAGE_STAFF[id] ? PAGE_STAFF[id]() : null))
       : (isStore() ? PAGE_STORE[id]() : PAGE_HQ[id]());
   } catch (err) {
     console.error(err);
@@ -528,7 +541,7 @@ function toggleBell() {
 }
 function jumpTo(o) {
   closeBell();
-  if (isStore()) {
+  if (isStoreSide()) {
     if (o.type === 'task') go('tasks');
     else go('demands');
   } else {
@@ -933,15 +946,17 @@ function bindTopbar() {
     if (!menu.classList.contains('hidden')) { menu.classList.add('hidden'); return; }
     clear(menu);
     menu.appendChild(h('div', { class: 'um-head' }, [
-      h('b', {}, me.name + (isStore() ? '' : '　' + me.title)),
-      h('span', {}, isStore() ? (me.account + '　' + me.city) : (me.account + '　' + me.dept))
+      h('b', {}, me.name + (isStoreSide() ? '' : '　' + me.title)),
+      h('span', {}, isStaffUser()
+        ? ((me.account || '') + '　' + (me.storeName || ''))
+        : (isStore() ? (me.account + '　' + me.city) : (me.account + '　' + me.dept)))
     ]));
 
 
     menu.appendChild(h('div', {
       class: 'um-item', onclick: () => {
         menu.classList.add('hidden');
-        go(isStore() ? 'tasks' : 'hq-demands');
+        go(isStoreSide() ? 'tasks' : 'hq-demands');
         refreshBell();
       }
     }, '🏠 我的工作台'));

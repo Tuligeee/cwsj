@@ -106,7 +106,9 @@ function renderTaskCard(item, opts) {
     cd
   ]);
   const btns = h('div', { class: 'row' });
-  if (opts.mode === 'store') {
+  /* 人员身份里也可能有只能看不能交的（服务端没给 submit cap）：
+     卡片照常渲染，但不给提交/撤销按钮，避免点开才报 403 */
+  if (opts.mode === 'store' && opts.canSubmit !== false) {
     if (item.rec) {
       /* 判定已定案（不要求重做，含所有每日任务）→ 本期不再给提交入口：
          每日任务按规则不给重做，其它任务判了"不要求重做"就是结论，也不再开放提交 */
@@ -197,7 +199,7 @@ function openDoneModal(item, onDone) {
 function openTaskDetail(item, opts) {
   const t = item.task;
   /* 门店端：只看自己 —— 顶部本期状态，底部我的提交记录；总部端：保持原来的受派门店明细 */
-  if (isStore()) {
+  if (isStoreSide()) {
     /* 记录按需拉：先补这个任务的历史再开详情，失败也照开（用已有数据） */
     return ensureTaskRecords(t.id).then(
       function () { openStoreTaskDetail(t, item); },
@@ -395,7 +397,7 @@ function openVerdictModal(t, storeId, rec, kind) {
 function openStoreTaskDetail(t, item, opt) {
   opt = opt || {};
   const sid = opt.storeId || me.id;
-  const self = sid === me.id && isStore();
+  const self = sid === me.id && isStoreSide();
   const storeObj = getStore(sid);
   const storeName = storeObj ? storeObj.name : sid;
   /* ---- 本期（卡片带过来的那一期）真实状态，不用跨店统计 ---- */
@@ -733,13 +735,13 @@ function openDemandDetail(d, opts) {
   const src = typeof opts.getActions === 'function' ? opts.getActions(d, rebuild) : (opts.actions || []);
   const actions = src.slice();
   /* 被驳回的需求：提出门店可以修改后重新提交（否则门店只能重新提一条，历史就断了） */
-  if (isStore() && d.storeId === me.id && d.status === 'rejected') {
+  if (isStoreSide() && d.storeId === me.id && d.status === 'rejected') {
     actions.push(h('button', {
       class: 'btn btn-primary',
       onclick: () => openNewDemandModal(rebuild, d)
     }, '修改并重新提交'));
   }
-  if (opts.allowStoreConfirm && isStore() && d.storeId === me.id && d.status === 'completed') {
+  if (opts.allowStoreConfirm && isStoreSide() && d.storeId === me.id && d.status === 'completed') {
     actions.push(h('button', { class: 'btn', onclick: () => openReopenModal(d, rebuild) }, '退回重做'));
     actions.push(h('button', { class: 'btn btn-ok', onclick: () => openConfirmModal(d, rebuild) }, '确认完成'));
   }
@@ -999,6 +1001,8 @@ const _storeTaskFlt = { status: new Set(), dept: new Set() };
 
 function pageStoreTasks() {
   const wrap = h('div');
+  /* 人员身份里「能看不能交」的（服务端没给 store.tasks.submit）只保留阅读，不给按钮 */
+  const canSubmit = !isStaffUser() || hasCap('store.tasks.submit');
   const filterSet = _storeTaskFlt.status;    // 状态多选（空 = 全部）
   const creatorSet = _storeTaskFlt.dept;     // 发布部门多选（空 = 全部）
   /* 周期由左侧导航决定（桌面）；手机端仍用顶部药丸，初值兜底今日 */
@@ -1225,7 +1229,7 @@ function pageStoreTasks() {
       ]));
       if (laterOpen) {
         const lw = h('div', { class: 'task-list' });
-        laterList.forEach(it => lw.appendChild(renderTaskCard(it, { mode: 'store', onDone: paint })));
+        laterList.forEach(it => lw.appendChild(renderTaskCard(it, { mode: 'store', canSubmit: canSubmit, onDone: paint })));
         listBox.appendChild(lw);
       }
     }
@@ -1239,7 +1243,7 @@ function pageStoreTasks() {
   }
   function taskList(items) {
     const l = h('div', { class: 'task-list' });
-    items.forEach(it => l.appendChild(renderTaskCard(it, { mode: 'store', onDone: paint })));
+    items.forEach(it => l.appendChild(renderTaskCard(it, { mode: 'store', canSubmit: canSubmit, onDone: paint })));
     return l;
   }
 
@@ -1251,6 +1255,7 @@ function pageStoreTasks() {
 /* ---------------- 专项任务（与其他任务页同构的列表页） ---------------- */
 function pageAllTasks() {
   const wrap = h('div');
+  const canSubmit = !isStaffUser() || hasCap('store.tasks.submit');
   const filterSet = new Set();    // 状态多选（空 = 全部）
   const creatorSet = new Set();   // 发布人多选（空 = 全部）
 
@@ -1333,7 +1338,7 @@ function pageAllTasks() {
       listBox.appendChild(emptyNode(creatorSet.size || filterSet.size ? '当前筛选下没有专项任务' : '暂无专项任务；每日 / 每周 / 每月必做请看对应任务页', '🎯'));
     } else {
       const l = h('div', { class: 'task-list' });
-      items.forEach(it => l.appendChild(renderTaskCard(it, { mode: 'store', onDone: paint })));
+      items.forEach(it => l.appendChild(renderTaskCard(it, { mode: 'store', canSubmit: canSubmit, onDone: paint })));
       listBox.appendChild(l);
       listBox.appendChild(h('p', { class: 'fhint', style: { margin: '10px 2px 0' } },
         '未完成的专项任务按截止时间置顶；每日 / 每周 / 每月必做请看对应任务页'));
@@ -1606,13 +1611,22 @@ const PAGE_STORE = {
 function pageMore() {
   const wrap = h('div');
   /* 工作台（2026-11-16）：电脑上在左侧导航最下面，手机上收进这里 */
-  const items = isStore()
-    ? [['mystats', '我的数据', '任务完成率、按时率、考核得分'],
-       ['workbench', '工作台', '常用工具集中在这里']]
-    : [['hq-contacts', '通讯录', '各部门对接人与电话'],
-       ['hq-stats', '数据统计与考核', '全区完成率、门店排名与考核规则'],
-       ['admin', '管理员后台', '门店与分区 · 账号（手机端只读）'],
-       ['workbench', '工作台', '常用工具集中在这里']];
+  let items;
+  if (isStaffUser()) {
+    /* 人员身份：按 caps 列，别把人送进不存在的页（2026-12-14 整页回旧版式） */
+    items = [];
+    if (hasCap('store.stats')) items.push(['mystats', '我的数据', '任务完成率、按时率、考核得分']);
+    if (hasCap('store.log')) items.push(['staff-log', '系统日志', '本店人员与账号的操作记录']);
+    if (hasCap('workbench')) items.push(['workbench', '工作台', '常用工具集中在这里']);
+  } else {
+    items = isStore()
+      ? [['mystats', '我的数据', '任务完成率、按时率、考核得分'],
+         ['workbench', '工作台', '常用工具集中在这里']]
+      : [['hq-contacts', '通讯录', '各部门对接人与电话'],
+         ['hq-stats', '数据统计与考核', '全区完成率、门店排名与考核规则'],
+         ['admin', '管理员后台', '门店与分区 · 账号（手机端只读）'],
+         ['workbench', '工作台', '常用工具集中在这里']];
+  }
   const list = h('div', { class: 'more-list' });
   items.forEach(([id, name, desc]) => {
     list.appendChild(h('div', { class: 'more-row', onclick: () => go(id) }, [
@@ -1625,8 +1639,8 @@ function pageMore() {
   });
   wrap.appendChild(list);
   wrap.appendChild(h('p', { class: 'fhint', style: { margin: '12px 2px 0' } },
-    isStore() ? '工作台、我的数据放在这里；任务与通讯录在底部导航'
-              : '通讯录、数据统计与考核、管理员后台、工作台放在这里；常用三页在底部导航'));
+    (isStore() || isStaffUser()) ? '工作台、我的数据放在这里；任务与通讯录在底部导航'
+                                 : '通讯录、数据统计与考核、管理员后台、工作台放在这里；常用三页在底部导航'));
   return wrap;
 }
 
