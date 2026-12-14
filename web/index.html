@@ -4,10 +4,31 @@
 <meta charset="UTF-8" data-page-node-id="WpNelN0gf8XVytr4fzZPlC">
 <meta name="viewport" content="width=device-width, initial-scale=1.0" data-page-node-id="GqsOTZblHKI8j6weETqMZb">
 <title>纯玩世界 · 连锁门店任务管理平台</title>
-<link rel="stylesheet" href="css/app.css?v=202612031545" data-page-node-id="aLNlp2lUHQk6WUPFPEJHcB">
-  <link rel="stylesheet" href="css/date-picker.css?v=202611161145">
-  <link rel="stylesheet" href="css/inbox.css?v=202611161145">
-  <link rel="stylesheet" href="css/app-m2.css?v=202611161145" media="(max-width:900px)">
+<script>
+/* 有登录态才先显示壳，没登录直接走登录页，避免闪一下 */
+try { if (localStorage.getItem('cwsj_token_v1')) document.documentElement.classList.add('booting'); } catch (e) {}
+</script>
+<style>
+/* 骨架的关键样式内联：app.css 还没到时也要能正确显示，不能闪出裸文字 */
+#boot-mask{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:26px;background:#F3F5FA;
+  opacity:0;visibility:hidden;transition:opacity .16s ease;}
+#boot-mask.bm-on{opacity:1;visibility:visible;}
+.bm-brand{display:flex;flex-direction:column;align-items:center;}
+.bm-logo{width:46px;height:46px;border-radius:13px;background:#3D57D6;color:#fff;
+  display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:700;
+  margin-bottom:8px;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;}
+.bm-name{font-size:15px;font-weight:700;color:#232B3A;}
+.bm-sub{font-size:12px;color:#949EB2;margin-top:2px;}
+.bm-spin{width:22px;height:22px;border-radius:50%;border:2px solid #E3E8F1;
+  border-top-color:#3D57D6;animation:bms .7s linear infinite;}
+@keyframes bms{to{transform:rotate(360deg);}}
+html.booting #login-view{display:none !important;}
+</style>
+<link rel="stylesheet" href="css/app.css?v=202612141100" data-page-node-id="aLNlp2lUHQk6WUPFPEJHcB">
+  <link rel="stylesheet" href="css/date-picker.css?v=202612141100">
+  <link rel="stylesheet" href="css/inbox.css?v=202612141100">
+  <link rel="stylesheet" href="css/app-m2.css?v=202612141100" media="(max-width:900px)">
 </head>
 <body data-page-node-id="edBbDZ0auizQXfzzJHHcSw">
 
@@ -50,23 +71,36 @@
 <div id="modal-root" data-page-node-id="Dmab7IzWxSJSW8UXZMQBZg"></div>
 <div id="toast-root" data-page-node-id="bQUnaRJ2HJK5iWdWQnUu3l"></div>
 
-<script src="js/api.js?v=202612031545"></script>
-<script src="js/util.js?v=202611161145"></script>
-<script src="js/seed.js?v=202611161145"></script>
-<script src="js/store.js?v=202612031545"></script>
-<script src="js/ui.js?v=202612031545"></script>
-<script src="js/view-workbench.js?v=202611162200"></script>
-<script src="js/view-store.js?v=202612031545"></script>
-<script src="js/view-hq.js?v=202612031545"></script>
-<script src="js/import.js?v=202611161145"></script>
-<script src="js/date-picker.js?v=202611161145"></script>
+<!-- 首屏骨架：数据没到之前先给用户一个"在加载"的交代 -->
+<div id="boot-mask" aria-hidden="true">
+  <div class="bm-brand">
+    <div class="bm-logo">纯</div>
+    <div class="bm-name">纯玩世界</div>
+    <div class="bm-sub">门店任务管理平台</div>
+  </div>
+  <div class="bm-spin"></div>
+</div>
+<script src="js/api.js?v=202612141100"></script>
+<script src="js/util.js?v=202612141100"></script>
+<script src="js/seed.js?v=202612141100"></script>
+<script src="js/store.js?v=202612141100"></script>
+<script src="js/ui.js?v=202612141100"></script>
+<script src="js/view-workbench.js?v=202612141100"></script>
+<script src="js/view-store.js?v=202612141100"></script>
+<script src="js/view-staff.js?v=202612141100"></script>
+<script src="js/view-hq.js?v=202612141100"></script>
+<script src="js/import.js?v=202612141100"></script>
+<script src="js/date-picker.js?v=202612141100"></script>
   <script>window.__TASK_API__ = true; window.__DEMAND_API__ = true; window.__CONTACT_API__ = true;</script>
-  <script src="js/daterange.js?v=202611161145"></script>
-  <script src="js/vendor/qrcode.min.js"></script>
-  <script src="js/app.js?v=202611301045"></script>
+  <script src="js/daterange.js?v=202612141100"></script>
+  <script src="js/vendor/qrcode.min.js?v=202612141100"></script>
+<script src="js/app.js?v=202612141100"></script>
 
-  <script src="js/inbox-ui.js?v=202612031545"></script>
-  <script src="js/m2-ui.js?v=202612031545"></script>
+  <script src="js/inbox-ui.js?v=202612141100"></script>
+  <script src="js/m2-ui.js?v=202612141100"></script>
 <!-- 测试环境横幅 -->
 </body>
 </html>
+
+
+

@@ -113,7 +113,7 @@ async function fetchAllPeople() {
     for (const d of subs) {
       if (seen.has(d.dept_id)) continue;
       seen.add(d.dept_id);
-      depts.push({ id: d.dept_id, name: d.name });
+      depts.push({ id: String(d.dept_id), name: d.name, parent_id: String(d.parent_id || id) });
       if (depth < 5) await walk(d.dept_id, depth + 1);
     }
   };
@@ -130,13 +130,17 @@ async function fetchAllPeople() {
       if (!people.has(u.userid)) {
         people.set(u.userid, {
           userid: u.userid, name: u.name, title: u.title || '',
-          mobile: u.mobile || '', depts: [],
+          mobile: u.mobile || '', depts: [], deptIds: [],
         });
       }
-      people.get(u.userid).depts.push(dname[did] || String(did));
+      const p = people.get(u.userid);
+      p.depts.push(dname[did] || String(did));
+      p.deptIds.push(String(did));
     });
   }
-  return { people: Array.from(people.values()), deptCount: depts.length + 1 };
+  /* 2026-11-30：一并返回部门树（带 parent_id），供 dept 表镜像使用。
+     以前只存部门名字，父子关系在递归里是知道的却丢了。 */
+  return { people: Array.from(people.values()), depts, deptCount: depts.length + 1 };
 }
 
 /* 发送 Markdown 单聊消息（标题 + 正文，钉钉 sampleMarkdown） */

@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>手机端预览 · 纯玩世界</title>
+<style>
+  :root{
+    --bg:#0F1218; --panel:#1A1F29; --line:#2A3140;
+    --text:#E8EDF6; --muted:#8A94A8; --brand:#5B7CFA;
+  }
+  *{box-sizing:border-box;margin:0;padding:0;}
+  body{
+    background:
+      radial-gradient(1200px 600px at 20% -10%, #1B2434 0%, transparent 60%),
+      radial-gradient(900px 500px at 90% 0%, #1A2430 0%, transparent 55%),
+      var(--bg);
+    color:var(--text);
+    font-family:"Microsoft YaHei UI","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    min-height:100vh;padding:28px 24px 48px;
+  }
+  header{display:flex;align-items:baseline;gap:14px;margin-bottom:24px;flex-wrap:wrap;}
+  h1{font-size:18px;font-weight:700;letter-spacing:.01em;}
+  .sub{font-size:12.5px;color:var(--muted);}
+  .badge{font-size:11.5px;color:#A9B7FF;background:rgba(91,124,250,.14);
+    border:1px solid rgba(91,124,250,.35);padding:2px 8px;border-radius:6px;}
+
+  .row{display:flex;gap:26px;align-items:flex-start;flex-wrap:wrap;}
+  .device{width:406px;flex:0 0 auto;}
+  .cap{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;padding:0 4px;}
+  .cap b{font-size:13.5px;font-weight:600;}
+  .cap .acts{display:flex;gap:6px;}
+  .cap button{
+    font:inherit;font-size:11.5px;color:var(--muted);background:transparent;
+    border:1px solid var(--line);border-radius:6px;padding:3px 8px;cursor:pointer;
+  }
+  .cap button:hover{color:var(--text);border-color:#3A4354;}
+
+  /* 手机外壳 */
+  .phone{
+    width:406px;height:868px;background:#0B0E13;border-radius:44px;
+    border:1px solid #2B3240;padding:12px;
+    box-shadow:0 24px 60px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.05);
+    position:relative;
+  }
+  .phone::after{ /* 刘海 */
+    content:"";position:absolute;top:20px;left:50%;transform:translateX(-50%);
+    width:104px;height:22px;background:#0B0E13;border-radius:0 0 14px 14px;z-index:3;
+  }
+  .screen{
+    width:100%;height:100%;border-radius:34px;overflow:hidden;background:#F3F5FA;
+    position:relative;
+  }
+  iframe{width:390px;height:844px;border:0;display:block;transform-origin:0 0;}
+  .loader{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    font-size:12.5px;color:#98A2B3;background:#F3F5FA;}
+
+  footer{margin-top:26px;font-size:12px;color:var(--muted);line-height:1.8;}
+  footer code{background:#161B24;border:1px solid var(--line);border-radius:4px;padding:1px 5px;color:#C7D0E0;}
+</style>
+</head>
+<body>
+<header>
+  <h1>手机端预览</h1>
+  <span class="badge">测试环境</span>
+  <span class="sub">390 × 844 · 真实页面，可点击操作</span>
+</header>
+
+<div class="row" id="row"></div>
+
+<footer>
+  提示：这三个框里是真实页面，交互全部可用（点卡片、开筛选、下钻明细）。<br>
+  页面会沿用你当前浏览器在测试环境的登录状态；如果显示登录页，先在 <code id="env-link">测试环境</code> 登录一次。
+</footer>
+
+<script>
+const PAGES = [
+  { name:'任务管理', route:'hq-tasks', w:390 },
+  { name:'门店提需', route:'hq-demands', w:390 },
+  { name:'督办看板', route:'hq-board', w:390 }
+];
+
+const row = document.getElementById('row');
+const frames = [];
+
+PAGES.forEach(p => {
+  const wrap = document.createElement('div');
+  wrap.className = 'device';
+
+  const cap = document.createElement('div');
+  cap.className = 'cap';
+  const b = document.createElement('b'); b.textContent = p.name;
+  const acts = document.createElement('div'); acts.className = 'acts';
+
+  const btnReload = document.createElement('button');
+  btnReload.textContent = '重载';
+  const btnGo = document.createElement('button');
+  btnGo.textContent = '单独打开';
+
+  acts.appendChild(btnReload); acts.appendChild(btnGo);
+  cap.appendChild(b); cap.appendChild(acts);
+
+  const phone = document.createElement('div'); phone.className = 'phone';
+  const screen = document.createElement('div'); screen.className = 'screen';
+  const loader = document.createElement('div'); loader.className = 'loader';
+  loader.textContent = '加载中…';
+
+  const iframe = document.createElement('iframe');
+  iframe.src = './index.html';
+  iframe.setAttribute('scrolling', 'no');
+
+  btnReload.onclick = () => { iframe.src = './index.html'; };
+  btnGo.onclick = () => { window.open('./index.html', '_blank'); };
+
+  iframe.addEventListener('load', () => {
+    try {
+      const w = iframe.contentWindow;
+      w.go(p.route);
+      setTimeout(() => { loader.style.display = 'none'; }, 350);
+    } catch (e) {
+      loader.textContent = '加载失败：' + e.message;
+    }
+  });
+
+  screen.appendChild(loader);
+  screen.appendChild(iframe);
+  phone.appendChild(screen);
+  wrap.appendChild(cap); wrap.appendChild(phone);
+  row.appendChild(wrap);
+  frames.push({ iframe, loader, route: p.route });
+});
+</script>
+<script>
+/* 2026-11-11 换域名：按当前访问路径推导，域名和直连都正确 */
+(function(){var el=document.getElementById('env-link');
+  if(el){el.textContent=location.origin+location.pathname.replace(/preview-mobile\.html.*$/,'');}})();
+</script>
+</body>
+</html>

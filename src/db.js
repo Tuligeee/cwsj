@@ -191,6 +191,12 @@ function listAudit(limit, offset, opts) {
     w.push('(COALESCE(u.name, a.userId) LIKE ? OR a.userId LIKE ?)');
     p.push('%' + o.user + '%', '%' + o.user + '%');
   }
+  /* 按一组 userId 过滤（门店日志：只给这家店的人和这家店自己的动作） */
+  if (Array.isArray(o.userIds) && o.userIds.length) {
+    const list = o.userIds.slice(0, 400).map(String);
+    w.push('a.userId IN (' + list.map(() => '?').join(',') + ')');
+    list.forEach((x) => p.push(x));
+  }
   /* 文本检索与「中文动作名 → action 代码」是"或"关系，不能各占一个 AND 条件 */
   if (o.q || (o.actions && o.actions.length)) {
     const ors = [], qp = [];

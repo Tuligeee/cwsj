@@ -211,6 +211,50 @@ function recIndex() {
 }
 function getRecord(taskId, storeId, key) { return recIndex()[recKey(taskId, storeId, key)] || null; }
 
+/* ---- 记录按需加载（2026-12-10）----
+   bootstrap 只带「每个任务最新一期」，历史明细点开任务才拉；
+   别店记录进「数据统计」页才拉。拉回来统一并进 state.records，其它代码无感。 */
+const _taskRecLoaded = {};
+const _statsRecLoaded = {};
+function invalidateRecIndex() { _ri = null; }
+function mergeRecords(list) {
+  if (!Array.isArray(list) || !list.length) return 0;
+  const have = new Set(state.records.map((r) => recKey(r.taskId, r.storeId, r.periodKey)));
+  let n = 0;
+  list.forEach((r) => {
+    if (!r || !r.taskId) return;
+    const k = recKey(r.taskId, r.storeId, r.periodKey);
+    if (have.has(k)) return;
+    have.add(k); state.records.push(r); n++;
+  });
+  if (n) invalidateRecIndex();
+  return n;
+}
+async function ensureTaskRecords(taskId) {
+  if (!taskId || _taskRecLoaded[taskId]) return;
+  _taskRecLoaded[taskId] = 1;
+  try {
+    const r = await Api.taskRecords(taskId);
+    mergeRecords(r && r.records);
+  } catch (e) { delete _taskRecLoaded[taskId]; }
+}
+async function ensureStatsRecords(days) {
+  days = days || 30;
+  const k = 'd' + days;
+  const hit = _statsRecLoaded[k];
+  if (hit && Date.now() - hit < 10 * 60 * 1000) return;
+  _statsRecLoaded[k] = Date.now();
+  try {
+    const r = await Api.statsRecords(days);
+    if (!r || !r.rows) return;
+    mergeRecords(r.rows.map((row) => ({
+      id: 'c' + row[0] + '_' + row[1] + '_' + row[2],
+      storeId: r.s[row[0]], taskId: r.t[row[1]],
+      periodKey: row[2], late: !!row[3], doneAt: row[4] || null
+    })));
+  } catch (e) { delete _statsRecLoaded[k]; }
+}
+
 /* ---------------- 判定（不合格 / 警告，2026-11-14） ----------------
    openVerdict / warnCountOf / assessScore 都放在 util.js（纯函数，可在 test/unit.html 直接测）；
    这里只保留与之配套的派生状态：occStatus 会把「有未结案判定」的期次判成 rejected。 */

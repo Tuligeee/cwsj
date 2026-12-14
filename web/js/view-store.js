@@ -197,7 +197,12 @@ function openDoneModal(item, onDone) {
 function openTaskDetail(item, opts) {
   const t = item.task;
   /* 门店端：只看自己 —— 顶部本期状态，底部我的提交记录；总部端：保持原来的受派门店明细 */
-  if (isStore()) return openStoreTaskDetail(t, item);
+  if (isStore()) {
+    /* 记录按需拉：先补这个任务的历史再开详情，失败也照开（用已有数据） */
+    return ensureTaskRecords(t.id).then(
+      function () { openStoreTaskDetail(t, item); },
+      function () { openStoreTaskDetail(t, item); });
+  }
   const p = taskProgress(t);
   const st = t.storeIds.map(sid => {
     const i = p.cells.find(c => c.storeId === sid);
@@ -1477,12 +1482,15 @@ function pageStoreStats() {
   const wrap = h('div');
   let days = 30;
   const body = h('div');
-  function paint() {
+  async function paint() {
     clear(body);
+    try { await ensureStatsRecords(days); } catch (e) {}
     const c = storeCompletion(me.id, days);
     const ov = companyOverview(days);
     const rank = ov.rows.slice().sort((a, b) => b.rate - a.rate);
     const myRank = rank.findIndex(r => r.storeId === me.id) + 1;
+    /* 人员账号只拿到本店数据，排名没有意义（1/1）→ 不显示，避免误导 */
+    const solo = (state.stores || []).length <= 1;
     const acfg = getAssessCfg();
     const asc = storeAssessScore(c, acfg);
 
@@ -1494,7 +1502,7 @@ function pageStoreStats() {
           h('span', { class: 'mh-v ' + (asc.pass ? 'ok' : 'bad'), text: asc.pass ? '合格' : '不合格' })
         ]),
         h('div', { class: 'mh-num' }, [h('b', {}, String(asc.total)), h('span', { text: ' 分' })]),
-        h('div', { class: 'mh-sub', text: '全区完成率排名 ' + myRank + ' / ' + ov.rows.length })
+        h('div', { class: 'mh-sub', text: solo ? '本店视角 · 不含其它门店' : ('全区完成率排名 ' + myRank + ' / ' + ov.rows.length) })
       ]));
       body.appendChild(h('div', { class: 'm2-sec', text: '本周期任务' }));
       body.appendChild(h('div', { class: 'm2-inline' }, [
@@ -1503,12 +1511,12 @@ function pageStoreStats() {
         h('span', { class: 'mi' }, [h('span', { class: 'mk', text: '完成率' }), h('span', { class: 'mv', text: c.rate.toFixed(1) + '%' })]),
         h('span', { class: 'mi' }, [h('span', { class: 'mk', text: '按时率' }), h('span', { class: 'mv', text: c.ontimeRate.toFixed(1) + '%' })])
       ]));
-    } else body.appendChild(statRow(6, [
+    } else body.appendChild(statRow(solo ? 5 : 6, [
       statNode(String(c.expected), '应完成任务数（近' + days + '天）'),
       statNode(String(c.done), '已完成', 'ok'),
       statNode(c.rate.toFixed(1) + '%', '完成率', c.rate >= 90 ? 'ok' : c.rate >= 75 ? 'warn' : 'danger'),
       statNode(c.ontimeRate.toFixed(1) + '%', '按时完成率', c.ontimeRate >= 85 ? 'ok' : c.ontimeRate >= 70 ? 'warn' : 'danger'),
-      statNode(myRank + ' / ' + ov.rows.length, '全区完成率排名', myRank <= 2 ? 'ok' : myRank > ov.rows.length - 2 ? 'danger' : 'info'),
+      solo ? null : statNode(myRank + ' / ' + ov.rows.length, '全区完成率排名', myRank <= 2 ? 'ok' : myRank > ov.rows.length - 2 ? 'danger' : 'info'),
       statNode(asc.total + ' 分', '考核得分（' + (asc.pass ? '≥' + acfg.passLine + ' 合格' : '不合格') + '）', asc.pass ? 'ok' : 'danger')
     ]));
     body.appendChild(h('div', { class: 'fhint', style: { margin: '-4px 0 4px' },
@@ -1574,8 +1582,9 @@ function pageStoreStats() {
   wrap.appendChild(toolBar); wrap.appendChild(body);
   return wrap;
 }
-function exportStoreStats() {
+async function exportStoreStats() {
   const days = 30;
+  try { await ensureStatsRecords(days); } catch (e) {}
   const rows = [['门店', '城市', '应完成', '已完成', '完成率%', '按时完成', '按时率%', '逾期完成', '未完成']];
   companyOverview(days).rows.forEach(r => rows.push([r.store.name, r.city, r.expected, r.done, r.rate.toFixed(1), r.ontime, r.ontimeRate.toFixed(1), r.late, r.missed]));
   downloadText('门店任务完成情况_' + ymd(new Date()) + '.csv', toCsv(rows));

@@ -180,8 +180,19 @@ function startUrl(stateOverride) {
 }
 
 /* 回调成功：签一张 5 分钟 ticket，把人带回登录页（token 不进 URL） */
-function issueTicket(dingUserid, cands) {
-  return jwt.sign({ k: 'ding', d: dingUserid, u: cands.map(c => c.id) }, SECRET, { expiresIn: '5m' });
+/* 多身份时默认进哪个：优先总部（管理员），其次第一个。
+   2026-12-10：用户要"一个账号三个身份"，登录不再弹选择页，先给主身份，进后台再切。 */
+function primaryOf(cands) {
+  const hq = (cands || []).filter((c) => c.type === 'hq');
+  const pick = hq[0] || (cands || [])[0];
+  return pick ? pick.id : '';
+}
+
+function issueTicket(dingUserid, cands, primaryId) {
+  const payload = { k: 'ding', d: dingUserid, u: cands.map(c => c.id) };
+  const p = primaryId || primaryOf(cands);
+  if (p) payload.p = p;
+  return jwt.sign(payload, SECRET, { expiresIn: '5m' });
 }
 
 function readTicket(ticket) {
@@ -225,19 +236,22 @@ async function callback(req, res) {
 
     const ticket = issueTicket(dingUserid, cands);
     /* 单个身份直接换；多个身份去选人页 */
-    return res.redirect(302, back + '/?ding=' + encodeURIComponent(ticket)
-      + (cands.length > 1 ? '&pick=1' : ''));
+    /* 2026-12-10：多身份不再跳选人页，先用主身份（总部优先）进，进后台用「切换身份」换 */
+    return res.redirect(302, back + '/?ding=' + encodeURIComponent(ticket));
   } catch (e) {
     return fail(e.message || '钉钉登录失败');
   }
 }
 
-/* 用 ticket 换 token：cands 里只有一个时才允许直接换 */
+/* 用 ticket 换 token：只有一个身份直接换；多个身份用票据里的主身份（p），
+   老的票据没有 p 才要求选择（兼容）。 */
 function exchange(ticket) {
   const p = readTicket(ticket);
   const cands = candidatesOf(p.d).filter(c => p.u.includes(c.id));
   if (!cands.length) throw new Error('该账号已停用或绑定已解除');
   if (cands.length > 1) {
+    const primary = cands.find(c => c.id === p.p);
+    if (primary) return primary;
     const err = new Error('这个钉钉号绑了多个账号，请选择要进入的身份');
     err.code = 'NEED_PICK';
     err.candidates = cands.map(publicUser);
@@ -285,7 +299,7 @@ async function jsapiConfig(url, corpIdFromClient) {
 async function h5CodeToUserid(code) {
   if (MOCK) return String(code);
   const tok = await ding.getToken();
-  const j = await fetch(OAPI + '/topapi/user/getuserinfo?access_token=' + encodeURIComponent(tok), {
+  const j = await fetch(OAPI + '/topapi/v2/user/getuserinfo?access_token=' + encodeURIComponent(tok), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ code }),
@@ -410,7 +424,7 @@ function mount(app, deps) {
           candidates: cands.map(publicUser), ticket: issueTicket(dingUserid, cands) });
       }
       const row = cands[0];
-      const token = sign({ id: row.id, type: row.type });
+      const token = sign({ id: row.id, type: row.type }, { du: dingUserid });
       log(row.id, 'login.ding.h5', row.name);
       res.json({ ok: true, token, user: publicUser(row) });
     } catch (e) {
@@ -510,7 +524,7 @@ function mount(app, deps) {
     if (!ticket) return res.status(400).json({ ok: false, msg: '缺少登录票据' });
     try {
       const row = exchange(ticket);
-      const token = sign({ id: row.id, type: row.type });
+      const token = sign({ id: row.id, type: row.type }, { du: readTicket(ticket).d });
       log(row.id, 'login.ding', row.name);
       res.json({ ok: true, token, user: publicUser(row) });
     } catch (e) {
@@ -530,7 +544,7 @@ function mount(app, deps) {
       if (!p.u.includes(wanted)) return res.status(400).json({ ok: false, msg: '身份不匹配，请重新登录' });
       const row = candidatesOf(p.d).find(c => c.id === wanted);
       if (!row) return res.status(400).json({ ok: false, msg: '该账号已停用或绑定已解除' });
-      const token = sign({ id: row.id, type: row.type });
+      const token = sign({ id: row.id, type: row.type }, { du: p.d });
       log(row.id, 'login.ding', row.name);
       res.json({ ok: true, token, user: publicUser(row) });
     } catch (e) {

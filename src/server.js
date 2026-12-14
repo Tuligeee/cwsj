@@ -19,6 +19,12 @@ const {
   setPassword, log, DB_PATH, DEFAULT_STORE_PWD, listAudit } = require('./db');
 const { sign, requireAuth, need } = require('./auth');
 const split = require('./split');
+const staff = require('./staff');
+const dingRoles = require('./ding_roles');
+
+/* 账号体系升级（2026-11-30）：users 加 staff 类型、建 dept 表、ding_people 补列。
+   幂等，跑第二遍不改任何东西。放在这里＝进程启动即完成，不需要手工迁移脚本。 */
+require('./schema_upgrade').ensure();
 
 const PORT = Number(process.env.PORT || 8789);
 /* 前端静态目录：默认取 cwsj-server/web（与 src 同级）。
@@ -70,11 +76,15 @@ app.post('/api/login', (req, res) => {
 
   const profile = JSON.parse(row.profile);
   const token = sign({ id: row.id, type: row.type });
+  const { loadActor } = require('./auth');
+  /* 人员账号（staff）返回的 me 必须和 bootstrap 里那份同构：
+     id 是门店 id、带 personId/role/caps，前端才知道该进哪个界面。 */
+  const meOut = row.type === 'staff' ? loadActor(row.id) : { ...profile, id: row.id, type: row.type, account: row.account };
   log(row.id, 'login.ok', `${row.name}`);
   res.json({
     ok: true,
     token,
-    user: { ...profile, id: row.id, type: row.type, account: row.account },
+    user: meOut,
     mustChangePwd: row.pwd_hash.startsWith('$2a$10$') ? isDefaultPwd(String(pwd)) : false,
   });
 });
@@ -88,6 +98,10 @@ function isDefaultPwd(plain) {
    回调只认域名（DING_LOGIN_BASE），IP 直连不可用。
    ticket 5 分钟、token 不进 URL。路由集中写在 src/ding_login.js，便于单测。 */
 require('./ding_login').mount(app, { sign, log });
+/* 一钉多身份切换（张文华三身份，2026-12-10） */
+require('./identity').mount(app, { sign, requireAuth, log });
+/* 管理员维护人员 / 部门 / 职位（2026-12-11） */
+require('./people_api').mount(app, { requireAuth, log, adminOnly });
 
 /* ---------------- 拉取全量数据 ---------------- */
 /* 按角色裁剪提需（2026-10-29）：门店只看本店；普通总部只看到派给自己的；
@@ -120,6 +134,53 @@ app.get('/api/bootstrap', requireAuth, (req, res) => {
   } catch (e) {
     log(req.actor.id, 'split.read.fail', e.message);
   }
+  /* 人员账号（staff）：只给自己、本店、工具清单，别的什么都不给。
+     🔴 不做这一步，前端藏菜单等于没藏 —— 员工拿 token 直接调这个接口就能拿到全部任务。
+     管理组能看本店任务（只读），员工只有工作台。权限暂写成 caps 数组，后面接矩阵表。 */
+  if (req.actor.type === 'staff' && !req.actor.isHq) {
+    const sid = req.actor.storeId;
+    const store = (base.stores || []).find((s) => s && s.id === sid) || null;
+    const seenAsStore = Object.assign({}, req.actor, { isStore: true });   // 隐私任务按"本店"判
+    /* 2026-12-14：门店侧五档人都有「我的任务」，但列表按任务的可见身份（lookTiers）过滤；
+       看得见就能提交（包括被勾选的技术员 / 店员）。店长仍多提需/统计/日志三页。 */
+    const tier = req.actor.tier || '';
+    const pos = String(req.actor.position || '');
+    const myStores = (req.actor.storeIds && req.actor.storeIds.length) ? req.actor.storeIds : [sid];
+    const myTasks = (base.tasks || []).filter(
+      (t) => Array.isArray(t.storeIds) && t.storeIds.some((x) => myStores.indexOf(x) >= 0) && canSeeTask(seenAsStore, t)
+    );
+    const ids = new Set(myTasks.map((t) => t.id));
+    /* 统计页要看这家店的全部提交记录（不只当前在跑的任务） */
+    let myRecords = (base.records || []).filter((r) => myStores.indexOf(r.storeId) >= 0);
+    /* 首屏只带「每个任务最新一期」（2026-12-12 从正式合并），历史明细走 /api/records */
+    {
+      const latest = {};
+      myRecords.forEach((r) => {
+        const cur = latest[r.taskId];
+        if (!cur || String(r.periodKey || '') > String(cur.periodKey || '')) latest[r.taskId] = r;
+      });
+      myRecords = Object.keys(latest).map((k) => latest[k]);
+    }
+    const caps = ['workbench', 'store.tasks.view', 'store.tasks.submit'];
+    if (tier === '店长') caps.push('store.demand', 'store.stats', 'store.log', 'contacts');
+    else if (tier === '管理组' || /主管|经理/.test(pos)) caps.push('contacts');
+    return res.json({
+      ok: true,
+      version: st.version,
+      updatedAt: st.updatedAt,
+      me: Object.assign({}, req.actor, { caps }),
+      state: {
+        meta: base.meta || {}, regions: [], departments: [],
+        stores: store ? [store] : [], hq: [],
+        tasks: myTasks, records: myRecords,
+        /* 提需：店长能看本店的（trimDemands 按 isStore 过滤）；其他人给空 */
+        demands: caps.indexOf('store.demand') >= 0 ? trimDemands(seenAsStore, base.demands) : [],
+        contacts: caps.indexOf('contacts') >= 0 ? (base.contacts || []) : [],
+        assessCfg: caps.indexOf('store.stats') >= 0 ? (base.assessCfg || {}) : {},
+      },
+    });
+  }
+
   const visible = trimDemands(req.actor, base.demands);
   /* 隐私任务：看不到的换成脱敏存根；对应的提交记录去掉内容和图片。
      门店只看得到自己店的记录（2026-11-16 顺手修的越权）。 */
@@ -346,6 +407,26 @@ function adminOnly(req, res) {
   return true;
 }
 
+/* ---------------- 真实用户测速（2026-12-12，从正式合并） ---------------- */
+const TIMING_LOG = path.join(path.dirname(require('./db').DB_PATH), 'timing.log');
+app.post('/api/timing', requireAuth, (req, res) => {
+  const b = req.body || {};
+  const ms = Math.min(600000, Math.max(0, Math.round(Number(b.ms) || 0)));
+  if (!ms) return res.json({ ok: false });
+  const rec = {
+    t: new Date().toLocaleString('sv-SE'),
+    uid: req.actor.id,
+    role: req.actor.isStore ? 'store' : (req.actor.isHq ? 'hq' : 'staff'),
+    ms: ms,
+    dcl: Math.round(Number(b.dcl) || 0),
+    vw: Math.round(Number(b.vw) || 0),
+    net: String(b.net || '').slice(0, 12),
+    ua: String(b.ua || '').slice(0, 90),
+  };
+  try { fs.appendFileSync(TIMING_LOG, JSON.stringify(rec) + '\n'); } catch (e) {}
+  res.json({ ok: true });
+});
+
 app.get('/api/ding/list', requireAuth, (req, res) => {
   if (!adminOnly(req, res)) return;
   const users = db.prepare('SELECT id, type, name FROM users WHERE enabled = 1 ORDER BY type, id').all();
@@ -431,17 +512,204 @@ app.post('/api/ding/refresh', requireAuth, async (req, res) => {
   try {
     const out = await ding.fetchAllPeople();
     const now = new Date().toISOString();
-    const up = db.prepare('INSERT INTO ding_people (userid, name, title, depts, updated_at) VALUES (?,?,?,?,?) '
-      + 'ON CONFLICT(userid) DO UPDATE SET name=excluded.name, title=excluded.title, depts=excluded.depts, updated_at=excluded.updated_at');
-    const tx = db.transaction(list => list.forEach(p => up.run(p.userid, p.name, p.title || '', JSON.stringify(p.depts || []), now)));
+    const st0 = getState();
+    const stores0 = (st0 && st0.state && st0.state.stores) || [];
+    const byName = new Map(stores0.map(s => [String(s.name).trim(), s]));
+
+    /* 部门树镜像：kind 按名字判，store_id 靠门店名精确匹配（门店名与部门名一致，已核 20/20） */
+    const upDept = db.prepare('INSERT INTO dept (dept_id,parent_id,name,kind,store_id,active,updated_at) VALUES (?,?,?,?,?,1,?) '
+      + 'ON CONFLICT(dept_id) DO UPDATE SET parent_id=excluded.parent_id, name=excluded.name, '
+      + 'kind=excluded.kind, store_id=excluded.store_id, active=1, updated_at=excluded.updated_at');
+    const txDept = db.transaction(list => list.forEach(d => {
+      const s = byName.get(String(d.name || '').trim());
+      let kind = 'function';
+      if (s) kind = 'store';
+      else if (/^[一二三四五六七八九十]+区$/.test(String(d.name || ''))) kind = 'region';
+      else if (['联盟门店', '运营联盟', '项目部'].indexOf(d.name) >= 0) kind = 'group';
+      upDept.run(String(d.id), d.parent_id ? String(d.parent_id) : null, d.name, kind, s ? s.id : null, now);
+    }));
+    txDept(out.depts || []);
+
+    /* 人员快照：补手机号与部门 id；本次没出现的标 active=0（不删，留痕） */
+    const up = db.prepare('INSERT INTO ding_people (userid,name,title,mobile,depts,dept_ids,active,updated_at) VALUES (?,?,?,?,?,?,1,?) '
+      + 'ON CONFLICT(userid) DO UPDATE SET name=excluded.name, title=excluded.title, mobile=excluded.mobile, '
+      + 'depts=excluded.depts, dept_ids=excluded.dept_ids, active=1, updated_at=excluded.updated_at');
+    const tx = db.transaction(list => list.forEach(p => up.run(p.userid, p.name, p.title || '', p.mobile || '',
+      JSON.stringify(p.depts || []), JSON.stringify(p.deptIds || []), now)));
     tx(out.people);
-    log(req.actor.id, 'ding.refresh', out.people.length + ' 人 / ' + out.deptCount + ' 部门');
-    res.json({ ok: true, count: out.people.length, depts: out.deptCount, at: now });
+
+    let deactivated = 0;
+    const seenIds = out.people.map(p => p.userid);
+    if (seenIds.length) {
+      const marks = seenIds.map(() => '?').join(',');
+      deactivated = db.prepare('UPDATE ding_people SET active=0 WHERE userid NOT IN (' + marks + ') AND COALESCE(active,1)=1')
+        .run(...seenIds).changes;
+    }
+
+    log(req.actor.id, 'ding.refresh', out.people.length + ' 人 / ' + (out.depts || []).length + ' 部门 / 停用 ' + deactivated);
+
+    /* 角色同步（2026-12-10）：钉钉企业角色 → position / role_member。
+       必须先跑这一步再建号 —— 档位是拿角色判的，不是拿职务 title 猜的。
+       拉失败不阻断名册刷新，但会在响应里带上 roleError。 */
+    let roleStat = null;
+    let roleError = null;
+    if ((req.body || {}).roles !== false) {
+      try { roleStat = await dingRoles.refresh(); }
+      catch (e) { roleError = e.message; }
+    }
+
+    /* 默认带建号：点一次「同步」= 名册更新 + 角色刷新 + 新入职建号 + 离职停用。
+       要只刷名册不碰账号，传 provision:false。 */
+    const doProv = (req.body || {}).provision !== false;
+    let provision = null;
+    let offboarded = null;
+    if (doProv) {
+      provision = staff.provision({ resetRoles: (req.body || {}).resetRoles === true });
+      offboarded = staff.deactivateMissing(out.people.map((p) => p.userid));
+      log(req.actor.id, 'staff.provision', JSON.stringify(provision.stat) + ' / 停用 ' + offboarded.changes);
+    }
+    res.json({
+      ok: true, count: out.people.length, depts: (out.depts || []).length, deactivated,
+      provision, offboarded, roles: roleStat, roleError, at: now,
+    });
   } catch (e) {
     log(req.actor.id, 'ding.refresh.fail', e.message);
     res.status(500).json({ ok: false, msg: e.message });
   }
 });
+
+/* ---- 从钉钉同步「新门店」：钉钉里建了部门（名字以「店」结尾）→ 平台里补一家店 ----
+   2026-12-11：以前只能「同步人员」，新门店得手工在部门页建。
+   口径：只认名字以「店」结尾、且平台里还没有同名门店的部门；项目部/联盟/职能不动。
+   apply=false 只返回候选清单，前端让管理员确认后再建。 */
+function dingStoreCandidates(depts) {
+  const st = getState();
+  const stores = (st && st.state && st.state.stores) || [];
+  const have = new Set(stores.map((s) => String(s.name || '').trim()));
+  const out = [];
+  (depts || []).forEach((d) => {
+    const name = String(d.name || '').trim();
+    if (!/店$/.test(name)) return;
+    if (/项目部|联盟|供应链|总部/.test(name)) return;
+    if (have.has(name)) return;
+    /* 城市：把结尾的「X店 / XX店 / 一店」去掉，剩下当城市（苏州五店 → 苏州） */
+    const city = name.replace(/[一二三四五六七八九十百0-9]+店$/, '').replace(/店$/, '').trim() || name;
+    out.push({ deptId: String(d.id), name, city });
+  });
+  return out;
+}
+
+app.post('/api/admin/sync/stores', requireAuth, async (req, res) => {
+  if (!adminOnly(req, res)) return;
+  const body = req.body || {};
+  try {
+    const out = await ding.fetchAllPeople();
+    const cands = dingStoreCandidates(out.depts || []);
+    if (!body.apply) return res.json({ ok: true, apply: false, candidates: cands });
+
+    /* 建店：读「合并后」的状态（拆表为准），改完按 /api/state 那套写：saveState + split 双写 */
+    const cur = getState();
+    if (!cur) return res.status(500).json({ ok: false, msg: '数据未初始化' });
+    let merged = cur.state;
+    try { merged = Object.assign({}, cur.state, split.readState()); } catch (e) { /* 拆表不可用就用 state_doc */ }
+    const state = JSON.parse(JSON.stringify(merged));
+    state.stores = state.stores || [];
+    const created = [];
+    cands.forEach((c) => {
+      if (state.stores.some((s) => String(s.name || '').trim() === c.name)) return;
+      let n = 1;
+      while (state.stores.some((s) => s.id === 'ST' + String(n).padStart(2, '0'))) n++;
+      const id = 'ST' + String(n).padStart(2, '0');
+      const row = {
+        id, name: c.name, city: c.city, addr: '', mgr: '', phone: '',
+        account: id, code: id, regionId: null, enabled: true,
+        createdAt: new Date().toISOString(), fromDing: true, deptId: c.deptId,
+      };
+      state.stores.push(row);
+      created.push({ id, name: c.name, deptId: c.deptId });
+    });
+    if (created.length) {
+      const sr = saveState(state, cur.version, req.actor.id);
+      if (!sr.ok) return res.status(409).json({ ok: false, msg: '数据刚被别人改过，请重试', code: sr.code });
+      try { split.syncToTables(state); } catch (e) { log(req.actor.id, 'split.sync.fail', e.message); }
+      /* 立刻把「钉钉部门 → 门店」的映射补上，否则紧接着建号会找不到店 */
+      created.forEach((c) => {
+        db.prepare("UPDATE dept SET store_id = ?, kind = 'store', active = 1, updated_at = ? WHERE dept_id = ?")
+          .run(c.id, new Date().toISOString(), String(c.deptId));
+      });
+      log(req.actor.id, 'store.sync.ding', created.map((x) => x.id + ' ' + x.name).join(', '));
+    }
+
+    /* 建完店立刻再同步一次，让 dept.store_id 指上新店、人员也把号建出来 */
+    let provision = null;
+    try {
+      provision = staff.provision({ resetRoles: false });
+    } catch (e) { provision = { error: e.message }; }
+    res.json({ ok: true, apply: true, created, provision });
+  } catch (e) {
+    log(req.actor.id, 'store.sync.ding.fail', e.message);
+    res.status(500).json({ ok: false, msg: e.message });
+  }
+});
+
+/* ---------------- 人员账号（staff）：2026-11-30 ---------------- */
+/* 手机号即账号；角色只有 店长 / 管理组 / 员工。建号走钉钉同步，改角色走这里。 */
+app.get('/api/staff/list', requireAuth, (req, res) => {
+  if (!adminOnly(req, res)) return;
+  res.json({
+    ok: true,
+    rows: staff.list({ storeId: req.query.store || '', role: req.query.role || '', enabled: req.query.enabled, q: req.query.q || '' }),
+    stats: staff.stats(),
+  });
+});
+
+app.post('/api/staff/provision', requireAuth, (req, res) => {
+  if (!adminOnly(req, res)) return;
+  try {
+    const r = staff.provision({ resetRoles: (req.body || {}).resetRoles === true });
+    log(req.actor.id, 'staff.provision', JSON.stringify(r.stat));
+    res.json(Object.assign({ ok: true }, r));
+  } catch (e) {
+    res.status(500).json({ ok: false, msg: e.message });
+  }
+});
+
+/* 职位表（钉钉角色镜像）：给人员页筛选用，也是档位口径的唯一来源 */
+app.get('/api/staff/positions', requireAuth, (req, res) => {
+  if (!adminOnly(req, res)) return;
+  const rows = db.prepare('SELECT role_id,name,group_name,tier,member_count,active FROM position ORDER BY active DESC, member_count DESC').all();
+  const byTier = db.prepare("SELECT COALESCE(tier,'(非职务)') tier, COUNT(*) c, SUM(member_count) m FROM position WHERE active=1 GROUP BY tier ORDER BY c DESC").all();
+  res.json({ ok: true, rows, byTier });
+});
+
+/* 只刷角色（不碰名册/账号），排错时单独用 */
+app.post('/api/staff/roles/refresh', requireAuth, async (req, res) => {
+  if (!adminOnly(req, res)) return;
+  try {
+    const stat = await dingRoles.refresh();
+    log(req.actor.id, 'staff.roles', JSON.stringify(stat));
+    res.json(Object.assign({ ok: true }, stat));
+  } catch (e) {
+    res.status(500).json({ ok: false, msg: e.message });
+  }
+});
+
+app.post('/api/staff/role', requireAuth, (req, res) => {
+  if (!adminOnly(req, res)) return;
+  const b = req.body || {};
+  const id = String(b.id || '');
+  const role = String(b.role || '');
+  if (!['店长', '管理组', '员工'].includes(role)) {
+    return res.status(400).json({ ok: false, msg: '角色只能是 店长 / 管理组 / 员工' });
+  }
+  const row = db.prepare("SELECT id,name,role,enabled FROM users WHERE id=? AND type='staff'").get(id);
+  if (!row) return res.status(404).json({ ok: false, msg: '人员不存在' });
+  const enabled = b.enabled === undefined ? row.enabled : (b.enabled ? 1 : 0);
+  db.prepare('UPDATE users SET role=?, enabled=? WHERE id=?').run(role, enabled, id);
+  log(req.actor.id, 'staff.role', id + ' ' + row.name + ' ' + row.role + '→' + role + ' enabled=' + enabled);
+  res.json({ ok: true, id, role, enabled });
+});
+
 
 /* ---------------- 钉钉提醒引擎（默认预演，不发送） ---------------- */
 const notify = require('./notify');
@@ -563,6 +831,87 @@ app.get('/api/audit', requireAuth, (req, res) => {
     actions: req.query.actions ? String(req.query.actions).split(',').filter(Boolean) : [],
   });
   res.json({ ok: true, total: r.total, rows: r.rows });
+});
+
+
+/* ---------------- 记录按需拉（2026-12-10，从正式合并） ----------------
+   门店/人员账号只能拉自己店的；总部可指定 storeId 或看全部。 */
+function _pad2(n) { return String(n).padStart(2, '0'); }
+function _ymdLocal(d) { return d.getFullYear() + '-' + _pad2(d.getMonth() + 1) + '-' + _pad2(d.getDate()); }
+function _baseState() {
+  const st = getState();
+  if (!st) return null;
+  let base = st.state;
+  try { if (split.hasTables()) base = Object.assign({}, st.state, split.readState()); } catch (_) {}
+  return base;
+}
+function _actorStores(a) {
+  if (!a) return [];
+  if (a.type === 'store') return [a.id];
+  if (a.type === 'staff') {
+    if (a.isHq) return null;
+    return (a.storeIds || []).filter((x) => x !== 'HQ');
+  }
+  return null;   /* 总部：不限 */
+}
+
+app.get('/api/records', requireAuth, (req, res) => {
+  const base = _baseState();
+  if (!base) return res.status(500).json({ ok: false, msg: '数据未初始化' });
+  const taskId = String(req.query.taskId || '');
+  const task = (base.tasks || []).find((t) => t.id === taskId);
+  if (!task) return res.status(404).json({ ok: false, msg: '任务不存在' });
+  const seenAsStore = Object.assign({}, req.actor, { isStore: true });
+  if (!canSeeTask(seenAsStore, task)) return res.json({ ok: true, records: [] });
+  const mine = _actorStores(req.actor);
+  const want = mine || (req.query.storeId ? [String(req.query.storeId)] : null);
+  const records = (base.records || []).filter(
+    (r) => r.taskId === taskId && (!want || want.indexOf(r.storeId) >= 0));
+  res.json({ ok: true, records: records });
+});
+
+app.get('/api/stats/records', requireAuth, (req, res) => {
+  const base = _baseState();
+  if (!base) return res.status(500).json({ ok: false, msg: '数据未初始化' });
+  const days = Math.max(1, Math.min(180, Number(req.query.days) || 30));
+  const from = new Date();
+  from.setHours(0, 0, 0, 0);
+  from.setDate(from.getDate() - (days - 1));
+  const fromKey = _ymdLocal(from);
+  const lookFrom = new Date(from);
+  lookFrom.setDate(lookFrom.getDate() - 31);
+  const lookKey = _ymdLocal(lookFrom);
+  const mine = _actorStores(req.actor);
+  const sIdx = {}, tIdx = {}, sList = [], tList = [], rows = [];
+  (base.records || []).forEach((r) => {
+    if (String(r.periodKey || '') < lookKey) return;
+    if (mine && mine.indexOf(r.storeId) < 0) return;
+    if (sIdx[r.storeId] === undefined) { sIdx[r.storeId] = sList.length; sList.push(r.storeId); }
+    if (tIdx[r.taskId] === undefined) { tIdx[r.taskId] = tList.length; tList.push(r.taskId); }
+    rows.push([sIdx[r.storeId], tIdx[r.taskId], r.periodKey || '', r.late ? 1 : 0, r.doneAt || '']);
+  });
+  res.json({ ok: true, days: days, from: fromKey, s: sList, t: tList, rows: rows });
+});
+
+/* 门店日志：店长只能看自己店的（2026-12-11）
+   口径：动作发起人是这家店的人（人员账号按 depts 判断），或发起人就是这家店的老账号 id。
+   不给全量日志：别家店的提交、别家店的需求一概看不到。 */
+app.get('/api/store/audit', requireAuth, (req, res) => {
+  const a = req.actor;
+  const sid = a.isStore ? a.id : (a.type === 'staff' && !a.isHq ? a.storeId : null);
+  if (!sid) return res.status(403).json({ ok: false, msg: '只有门店身份可以查看本店日志' });
+  if (!(a.isAdmin || a.tier === '店长')) return res.status(403).json({ ok: false, msg: '只有店长可以查看本店日志' });
+  const ids = [String(sid)];
+  db.prepare("SELECT id FROM users WHERE type = 'staff' AND (store_id = ? OR depts LIKE ?)")
+    .all(sid, '%"' + sid + '"%')
+    .forEach((u) => ids.push(String(u.id)));
+  const r = listAudit(req.query.limit || 200, req.query.offset || 0, {
+    from: req.query.from || '', to: req.query.to || '',
+    q: req.query.q || '',
+    actions: req.query.actions ? String(req.query.actions).split(',').filter(Boolean) : [],
+    userIds: ids,
+  });
+  res.json({ ok: true, total: r.total, rows: r.rows, storeId: sid });
 });
 
 /* ---------------- 改密码 ---------------- */
@@ -918,8 +1267,10 @@ function saveAccount(actor, kind, mode, id, patch) {
     if (mode === 'create') {
       const newId = nextSerialId(box, type === 'store' ? 'ST' : 'HQ');
       const hash = bcrypt.hashSync(pwdPlain || DEFAULT_STORE_PWD, 10);
+      /* 门店旧账号已停用（2026-12-11）：users 里一律 enabled=0；state 里的 enabled 只管界面显示 */
+      const dbEnabled = type === 'store' ? 0 : (enabled ? 1 : 0);
       db.prepare('INSERT INTO users (id,type,account,pwd_hash,name,enabled,profile) VALUES (?,?,?,?,?,?,?)')
-        .run(newId, type, account, hash, name, enabled ? 1 : 0, JSON.stringify(Object.assign({}, profile, { id: newId })));
+        .run(newId, type, account, hash, name, dbEnabled, JSON.stringify(Object.assign({}, profile, { id: newId })));
       box.push(Object.assign({}, profile, { id: newId, account, name, enabled }));
       id = newId;
       syncContact(state, type, box[box.length - 1]);
@@ -935,14 +1286,16 @@ function saveAccount(actor, kind, mode, id, patch) {
       syncContact(state, type, row);
       const has = db.prepare('SELECT id FROM users WHERE id = ?').get(id);
       if (has) {
+        const dbEnabled2 = type === 'store' ? 0 : (enabled ? 1 : 0);
         db.prepare('UPDATE users SET account = ?, name = ?, enabled = ?, profile = ? WHERE id = ?')
-          .run(account, name, enabled ? 1 : 0, JSON.stringify(row), id);
+          .run(account, name, dbEnabled2, JSON.stringify(row), id);
         /* 密码留空 = 不修改，避免「编辑门店信息」把密码重置成初始值 */
         if (pwdPlain) db.prepare('UPDATE users SET pwd_hash = ? WHERE id = ?').run(bcrypt.hashSync(pwdPlain, 10), id);
       } else {
         /* 历史遗留：state 里有、users 里没有 → 顺手补建，否则永远登不进 */
         db.prepare('INSERT OR REPLACE INTO users (id,type,account,pwd_hash,name,enabled,profile) VALUES (?,?,?,?,?,?,?)')
-          .run(id, type, account, bcrypt.hashSync(pwdPlain || DEFAULT_STORE_PWD, 10), name, enabled ? 1 : 0, JSON.stringify(row));
+          .run(id, type, account, bcrypt.hashSync(pwdPlain || DEFAULT_STORE_PWD, 10), name,
+            type === 'store' ? 0 : (enabled ? 1 : 0), JSON.stringify(row));
       }
     }
   }
@@ -1030,17 +1383,24 @@ const _recId = () => 'R' + Date.now().toString(36) + Math.random().toString(36).
 
 /* 提交/修改完成：只动 records 这一条 */
 app.post('/api/record/submit', requireAuth, (req, res) => {
-  if (!req.actor.isStore) return res.status(403).json({ ok: false, msg: '只有门店账号可以提交任务' });
+  /* 2026-12-14：提交跟着「可见」走 —— 门店里看得见这条任务的人就能交（含被勾选的技术员/店员），
+     提交记录留到人。身份不可见的任务连提交入口都没有，这里再兜一层。 */
   const { taskId, periodKey, text, images, links, videos } = req.body || {};
   if (!taskId || !periodKey) return res.status(400).json({ ok: false, msg: '缺少任务或周期标识' });
   if (!String(text || '').trim()) return res.status(400).json({ ok: false, msg: '请填写完成说明' });
 
-  const storeId = req.actor.id;
+  const storeId = req.actor.isStore ? req.actor.id : req.actor.storeId;
   const st = getState();
   if (!st) return res.status(500).json({ ok: false, msg: '数据未初始化' });
   const state = st.state;
   const task = (state.tasks || []).find((t) => t.id === taskId);
   if (!task || task.status !== 'active') return res.status(404).json({ ok: false, msg: '任务不存在或已停止' });
+
+  /* 老门店账号（type=store）照旧放行；人员账号（含店长）一律按「看不看得见」判 */
+  const isLegacyStore = req.actor.type === 'store';
+  const staffOk = req.actor.type === 'staff' && !req.actor.isHq && !!req.actor.storeId
+    && canSeeTask(Object.assign({}, req.actor, { isStore: true }), task);
+  if (!isLegacyStore && !staffOk) return res.status(403).json({ ok: false, msg: '当前身份不能提交这条任务' });
   if (!task.storeIds.includes(storeId)) return res.status(403).json({ ok: false, msg: '该任务没有派给你的门店' });
 
   const key = String(periodKey);
@@ -1145,6 +1505,10 @@ app.post('/api/record/submit', requireAuth, (req, res) => {
     rec = Object.assign({
       id: _recId(), taskId, storeId, periodKey: key, due: due.toISOString(),
       doneAt: nowIso, late, by: req.actor.mgr || req.actor.name || '',
+      /* 2026-12-11 留痕到人：人员账号提交时记 personId + 姓名（门店名另存，老的 by 兼容不动） */
+      byPersonId: req.actor.type === 'staff' ? req.actor.personId || req.actor.id : '',
+      byName: req.actor.type === 'staff' ? req.actor.name : '',
+      byStore: req.actor.type === 'staff' ? req.actor.storeName || '' : '',
     }, payload);
     state.records.push(rec);
   }

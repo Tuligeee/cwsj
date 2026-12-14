@@ -7,6 +7,10 @@
     b.id = 'stg-banner';
     b.textContent = '测试环境 · 数据为生产副本 · 改动不影响正式系统';
     b.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:99999;background:#F59E0B;color:#231a00;font:600 12px/1.6 -apple-system,PingFang SC,sans-serif;text-align:center;padding:4px 8px;';
+    /* 横幅是 fixed 的，会盖住左侧栏底部的「切换门店」；只在这个环境给底部留出空间 */
+    const st = document.createElement('style');
+    st.textContent = '.side-foot{padding-bottom:42px}';
+    (document.head || document.documentElement).appendChild(st);
     if (document.body) document.body.appendChild(b);
     else document.addEventListener('DOMContentLoaded', () => document.body.appendChild(b));
   } catch (e) { /* 横幅失败不影响主流程 */ }
@@ -81,6 +85,10 @@ const ROUTES = {
 
 const PAGE_TITLE = {
   workbench: ['工作台', '常用工具集中在这里'],
+  'staff-tasks': ['我的任务', '本店任务与提交记录 · 提交记录记到人'],
+  'staff-demands': ['门店提需', '向管理公司各部门提需求，管委会评估后派发责任人'],
+  'staff-stats': ['数据统计与考核', '本店任务完成情况与考核得分'],
+  'staff-log': ['系统日志', '只有本店的人和本店账号的操作'],
   tasks: ['我的任务', '左侧「我的任务」展开可选今日 / 本周 / 本月 / 全部 · 临期标黄 · 逾期标红'],
   once: ['专项任务', '只下发一次的任务；未完成的按截止时间置顶'],
   demands: ['我的提需', '向管理公司各部门提需求，管委会评估后派发责任人'],
@@ -91,11 +99,41 @@ const PAGE_TITLE = {
   'hq-board': ['任务督办看板', '任务 × 门店矩阵，快速定位逾期门店'],
   'hq-contacts': ['通讯录', '管理公司各部门职责与对接人 · 由人事部维护'],
   'hq-stats': ['数据统计与考核', '门店任务完成 + 管理公司需求处理数据'],
-  admin: ['管理员后台', '门店与分区 · 部门与账号 · 权限分配'],
+  admin: ['管理员后台', '部门 · 人员 · 操作日志 · 钉钉提醒'],
   more: ['更多', '手机端未放进底部导航的页面']
 };
 
 let currentRoute = null;
+
+/* ---------------- 人员身份（2026-11-30） ----------------
+   手机号登录进来的人是 type='staff'：me.id 仍然是门店 id，
+   但菜单不按"门店/总部"两套切，而是按服务端下发的 caps 生成。 */
+function isStaffUser() { return !!(me && me.type === 'staff' && !me.isHq); }
+function hasCap(c) { return !!(me && Array.isArray(me.caps) && me.caps.indexOf(c) >= 0); }
+
+function staffRoutes() {
+  const groups = [];
+  if (hasCap('store.tasks.view')) {
+    groups.push({ g: '我的任务', items: [{ id: 'staff-tasks', label: '我的任务', iconKey: 'checklist' }] });
+  }
+  /* 门店协同/公司这两组只有店长有（caps 里带 store.demand / store.stats / store.log） */
+  const coop = [];
+  if (hasCap('store.demand')) coop.push({ id: 'staff-demands', label: '门店提需', iconKey: 'hand' });
+  if (coop.length) groups.push({ g: '门店协同', items: coop });
+  const company = [];
+  if (hasCap('contacts')) company.push({ id: 'contacts', label: '通讯录', iconKey: 'book' });
+  if (hasCap('store.stats')) company.push({ id: 'staff-stats', label: '数据统计与考核', iconKey: 'chart' });
+  if (hasCap('store.log')) company.push({ id: 'staff-log', label: '系统日志', iconKey: 'shield' });
+  if (company.length) groups.push({ g: '公司', items: company });
+  if (hasCap('workbench')) {
+    groups.push({ g: '工具', items: [{ id: 'workbench', label: '工作台', iconKey: 'grid' }] });
+  }
+  return groups;
+}
+function landingRoute() {
+  if (isStaffUser()) return hasCap('store.tasks.view') ? 'staff-tasks' : 'workbench';
+  return isStore() ? 'tasks' : 'hq-tasks';
+}
 
 /* ---------------- 导航徽标 ---------------- */
 function navBadge(id) {
@@ -122,30 +160,89 @@ function navBadge(id) {
 
 /* ---------------- 渲染应用骨架 ---------------- */
 function renderApp() {
+  /* 人员身份：手机上要保留「工作台」入口（CSS 里按这个类放行） */
+  document.body.classList.toggle('staff-mode', isStaffUser());
   $('#app').classList.remove('hidden');
   $('#login-view').classList.add('hidden');
   renderSideFoot();
   renderUserChip();
   /* 刷新后统一落在「任务管理」（门店端落「我的任务」），不再从门店提需进 */
-  go(currentRoute || (isStore() ? 'tasks' : 'hq-tasks'), true);
+  go(currentRoute || landingRoute(), true);
 }
 function renderSideFoot() {
   const f = $('#side-foot');
   clear(f);
+  const curStoreName = (me && me.storeId && typeof getStore === 'function' && getStore(me.storeId))
+    ? getStore(me.storeId).name : (me && me.storeName) || '';
+  const who = isStaffUser()
+    ? (me.name + ' · ' + (curStoreName || '') + ' · ' + (me.tier || me.role || ''))
+    : (isStore() ? (me.name + ' · 店长 ' + me.mgr) : (me.name + ' · ' + me.dept + ' ' + me.title));
   f.appendChild(h('div', {}, [
     h('div', {}, '当前身份'),
-    h('div', { style: { color: 'var(--text-2)', fontWeight:'700', marginTop: '2px' } },
-      isStore() ? (me.name + ' · 店长 ' + me.mgr) : (me.name + ' · ' + me.dept + ' ' + me.title))
+    h('div', { style: { color: 'var(--text-2)', fontWeight:'700', marginTop: '2px' } }, who)
   ]));
+  /* 一人多店（区域技术等）：选当前以哪家店的身份干活，提交就记到那家店 */
+  if (me && Array.isArray(me.storeIds) && me.storeIds.length > 1) {
+    const sel = h('select', {
+      style: {
+        marginTop: '8px', width: '100%', padding: '6px 8px', borderRadius: '8px',
+        border: '1px solid var(--line, #dcdfe6)', background: 'var(--panel, #fff)',
+        color: 'var(--text, #1f2329)', font: 'inherit',
+      },
+    });
+    me.storeIds.forEach((id) => {
+      const st = (typeof getStore === 'function') ? getStore(id) : null;
+      const nm = (me.storeList || []).find((x) => x.id === id);
+      const o = h('option', { value: id, text: (st ? st.name : (nm ? nm.name : id)) });
+      if (id === me.storeId) o.selected = true;
+      sel.appendChild(o);
+    });
+    sel.addEventListener('change', () => {
+      Api.setStore(sel.value);
+      location.reload();
+    });
+    f.appendChild(h('div', {}, [
+      h('div', { style: { marginTop: '10px', color: 'var(--text-2)', fontSize: '12px' } }, '切换部门（' + me.storeIds.length + ' 个）'),
+      sel,
+    ]));
+  }
+  /* 一钉多身份（历史遗留的多账号）：人员账号已经用「部门切换」表达，不再显示这个 */
+  if (me && me.type !== 'staff') {
+    Api.identities().then((r) => {
+      if (!r || !r.ok || !Array.isArray(r.rows) || r.rows.length < 2) return;
+      const isel = h('select', {
+        style: {
+          marginTop: '8px', width: '100%', padding: '6px 8px', borderRadius: '8px',
+          border: '1px solid var(--line, #dcdfe6)', background: 'var(--panel, #fff)',
+          color: 'var(--text, #1f2329)', font: 'inherit',
+        },
+      });
+      r.rows.forEach((x) => {
+        const o = h('option', { value: x.id, text: x.label });
+        if (x.id === me.id) o.selected = true;
+        isel.appendChild(o);
+      });
+      isel.addEventListener('change', () => {
+        Api.switchIdentity(isel.value).then(() => location.reload()).catch(() => {});
+      });
+      f.appendChild(h('div', {}, [
+        h('div', { style: { marginTop: '10px', color: 'var(--text-2)', fontSize: '12px' } }, '切换身份（' + r.rows.length + ' 个）'),
+        isel,
+      ]));
+    }).catch(() => {});
+  }
 }
 function renderUserChip() {
   const chip = $('#user-chip');
   clear(chip);
   const av = h('div', { class: 'uav' + (isStore() ? ' g' : '') }, (isStore() ? me.name.slice(0, 1) : me.name.slice(0, 1)));
+  const roleText = isStaffUser()
+    ? ((me.storeName || '') + ' · ' + (me.role || ''))
+    : (isStore() ? ('门店账号 ' + me.account) : (me.dept + ' · ' + me.title));
   chip.appendChild(av);
   chip.appendChild(h('div', {}, [
-    h('div', { class: 'un' }, isStore() ? me.name : me.name),
-    h('div', { class: 'ur' }, isStore() ? ('门店账号 ' + me.account) : (me.dept + ' · ' + me.title))
+    h('div', { class: 'un' }, me.name),
+    h('div', { class: 'ur' }, roleText)
   ]));
 }
 
@@ -237,7 +334,7 @@ function navCounts() {
 
 function go(id, silent) {
   currentRoute = id;
-  const routes = ROUTES[isStore() ? 'store' : 'hq'];
+  const routes = isStaffUser() ? staffRoutes() : ROUTES[isStore() ? 'store' : 'hq'];
   const nav = $('#side-nav');
   clear(nav);
   routes.forEach(grp => {
@@ -314,7 +411,9 @@ function go(id, silent) {
   const content = clear($('#content'));
   let node = null;
   try {
-    node = isStore() ? PAGE_STORE[id]() : PAGE_HQ[id]();
+    node = isStaffUser()
+      ? (PAGE_STAFF[id] ? PAGE_STAFF[id]() : null)
+      : (isStore() ? PAGE_STORE[id]() : PAGE_HQ[id]());
   } catch (err) {
     console.error(err);
     node = h('div', { class: 'empty' }, [h('span', { class: 'eico' }, '⚠️'), h('div', { text: '页面渲染出错：' + err.message })]);
@@ -446,12 +545,60 @@ function inDingTalk() { return /DingTalk/i.test(navigator.userAgent); }
 /* 钉钉内打开 → 直接跳 OAuth 授权页（点一下「确认」就进来）。
    原来走 JSAPI 免登，但 topapi/user/getuserinfo 在这套应用上报「远程服务不存在」，
    所以统一用已经验证过的授权页。sessionStorage 标记防重定向循环。 */
+function loadJsapi() {
+  return new Promise((resolve, reject) => {
+    if (window.dd && window.dd.runtime) return resolve(window.dd);
+    const s = document.createElement('script');
+    s.src = 'https://g.alicdn.com/dingding/dingtalk-jsapi/3.0.25/dingtalk.open.js';
+    s.onload = () => resolve(window.dd);
+    s.onerror = () => reject(new Error('钉钉 JSAPI 加载失败'));
+    document.head.appendChild(s);
+  });
+}
+
+/* 钉钉内打开：先试客户端免登（点开就登录，零点击）；失败再跳授权页（点一次确认）。
+   免登服务端走 /topapi/v2/user/getuserinfo —— v1 接口已下线（报「远程服务不存在」）。 */
 async function tryDingAutoLogin() {
   if (!inDingTalk()) return false;
   try {
     if (sessionStorage.getItem('cwsj_ding_auto') === '1') return false;
     sessionStorage.setItem('cwsj_ding_auto', '1');
   } catch (e) { /* 隐私模式忽略 */ }
+
+  try {
+    const dd = await loadJsapi();
+    if (dd && dd.runtime) {
+      const qsCorp = new URLSearchParams(location.search).get('corpid') || new URLSearchParams(location.search).get('corpId') || '';
+      const cfg = await fetch(Api.base + '/api/auth/ding/jsapi?url='
+        + encodeURIComponent(location.href.split('#')[0])
+        + (qsCorp ? '&corpId=' + encodeURIComponent(qsCorp) : '')).then(r => r.json());
+      if (cfg && cfg.ok) {
+        await new Promise((resolve, reject) => {
+          dd.config({
+            agentId: cfg.agentId, corpId: cfg.corpId, timeStamp: cfg.timeStamp,
+            nonceStr: cfg.nonceStr, signature: cfg.signature,
+            jsApiList: ['runtime.permission.requestAuthCode'],
+          });
+          dd.error(err => reject(new Error((err && err.errorMessage) || '钉钉鉴权失败')));
+          dd.ready(resolve);
+          setTimeout(resolve, 3000);
+        });
+        const code = await new Promise((resolve, reject) => {
+          dd.runtime.permission.requestAuthCode({
+            corpId: cfg.corpId,
+            onSuccess: info => resolve(info.code),
+            onFail: err => reject(new Error((err && err.errorMessage) || '拿免登码失败')),
+          });
+        });
+        const r = await fetch(Api.base + '/api/auth/ding/h5', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }),
+        }).then(x => x.json());
+        if (r && r.ok) { Api.setToken(r.token); await afterLogin(r.user); return true; }
+        if (r && r.code === 'NEED_PICK') { openDingPick(r.ticket, r.candidates || []); return true; }
+      }
+    }
+  } catch (e) { /* 免登不可用，落回授权页 */ }
+
   Api.dingStart();
   return true;
 }
@@ -874,7 +1021,7 @@ async function refreshFromServer() {
     window.__BOOT_STATE = b.state;
     window.__BOOT_ME = b.me;
     loadState();
-    go(currentRoute || (isStore() ? 'tasks' : 'hq-tasks'), true);
+    go(currentRoute || landingRoute(), true);
   } catch (e) { /* 静默：网络抖动不打扰门店 */ }
 }
 document.addEventListener('visibilitychange', () => {

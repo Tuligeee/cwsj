@@ -140,6 +140,47 @@ function dingOf(userId) {
   const m = db.prepare('SELECT ding_userid FROM ding_map WHERE user_id = ?').get(userId);
   return m ? m.ding_userid : null;
 }
+
+/* ---------- 门店收件人（2026-12-14）----------
+   任务现在带「可见身份」lookTiers：门店的提醒只发给看得见这条任务的人。
+   优先顺序：店长 → 管理组 → 技术主管 → 技术经理 → 技术员 → 店员；都没绑钉钉时，
+   如果勾了店长，退回老门店账号（老店号）的钉钉。 */
+const IDENT_ORDER = ['店长', '管理组', '技术主管', '技术经理', '技术员', '店员'];
+
+function identityOfRow(r) {
+  const pos = String(r.position || '');
+  if (/技术总监|技术经理/.test(pos)) return '技术经理';
+  if (/技术主管/.test(pos)) return '技术主管';
+  if (r.tier === '店长') return '店长';
+  if (r.tier === '管理组') return '管理组';
+  if (r.tier === '技术') return '技术员';
+  if (r.tier === '店员') return '店员';
+  return '';
+}
+
+function lookTiersOf(task) {
+  const t = Array.isArray(task && task.lookTiers) ? task.lookTiers.filter(Boolean) : [];
+  return t.length ? t : ['店长', '管理组', '技术主管', '技术经理'];
+}
+
+function storeRecipient(task, storeId) {
+  const tiers = lookTiersOf(task);
+  let rows = [];
+  try {
+    rows = db.prepare("SELECT id,name,ding_userid,tier,position FROM users "
+      + "WHERE type='staff' AND enabled=1 AND (store_id = ? OR depts LIKE ?)")
+      .all(storeId, '%"' + storeId + '"%');
+  } catch (e) { rows = []; }
+  const cands = rows
+    .filter((r) => r.ding_userid && tiers.indexOf(identityOfRow(r)) >= 0)
+    .sort((a, b) => IDENT_ORDER.indexOf(identityOfRow(a)) - IDENT_ORDER.indexOf(identityOfRow(b)));
+  if (cands.length) return { id: cands[0].id, name: cands[0].name, ding: cands[0].ding_userid };
+  if (tiers.indexOf('店长') >= 0) {
+    const d = dingOf(storeId);
+    if (d) return { id: storeId, name: '', ding: d };
+  }
+  return null;
+}
 function hqDing(h) {
   if (h.dingUserId) return h.dingUserId;
   return dingOf(h.id);
@@ -271,12 +312,17 @@ function build(now) {
       /* 期间键与前端一致（daily=日期 / weekly=yyyy-Www / monthly=yyyy-MM / once='once'） */
       const occPk = periodKeyOf(task, occ.due);
       const rec = records.find(r => r.taskId === task.id && r.storeId === storeId && r.periodKey === occPk);
-      const staff = dingOf(storeId);
-      if (!staff) return;
+      /* 2026-12-14：收件人跟着任务的「可见身份」走 —— 只提醒看得见这条任务的人 */
+      const recipient = storeRecipient(task, storeId);
+      if (!recipient) return;
+      const staff = recipient.ding;
       /* 本期是否已生效：到期日早于生效日 → 本期不适用，不发临期/逾期/催办 */
       const startTs = task.startDate ? atTime(new Date(task.startDate + 'T00:00:00'), '00:00').getTime() : 0;
       const occActive = occ.due.getTime() >= startTs;
-      const base = { to: { id: storeId, name: store.mgr || store.name, ding: staff }, store: store.name, task: task.title };
+      const base = {
+        to: { id: recipient.id, name: recipient.name || store.mgr || store.name, ding: staff },
+        store: store.name, task: task.title,
+      };
 
       if (!rec) {
         /* A1 新任务下发：只对 24 小时内新建的任务发；引擎首次运行不补发历史任务 */
@@ -712,4 +758,4 @@ function stats() {
   return { dry: one('dry'), pending: one('pending'), sent: one('sent'), skipped: one('skipped'), deferred: one('deferred'), merged: one('merged') };
 }
 
-module.exports = { scan, flush, list, clearDry, stats, cfg, setCfg, build };
+module.exports = { scan, flush, list, clearDry, stats, cfg, setCfg, build, storeRecipient, lookTiersOf };

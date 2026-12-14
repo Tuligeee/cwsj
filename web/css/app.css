@@ -60,7 +60,7 @@ a{color:var(--brand); text-decoration:none;}
 }
 .login-card{
   width:1120px; max-width:100%; background:var(--panel); border-radius:20px;
-  box-shadow:var(--shadow-lg); display:grid; grid-template-columns:360px 1fr; overflow:hidden;
+  box-shadow:var(--shadow-lg); display:grid; grid-template-columns:400px 1fr; overflow:hidden;
   border:1px solid var(--line);
 }
 .login-left{
@@ -630,6 +630,8 @@ table.tbl th.num, table.tbl td.num { text-align: center; }
   .nav-item[data-nav="hq-stats"],
   .nav-item[data-nav="admin"],
   .nav-item[data-nav="workbench"]{display:none;}
+  /* 人员身份只有 3 项，手机上放得下，工作台不该被藏（2026-11-30） */
+  body.staff-mode .nav-item[data-nav="workbench"]{display:flex;}
   /* 项少的时候居中排列，别把 2 个 tab 拉成各占一半 */
   .side-nav{justify-content:center;}
   .nav-item{flex:0 1 110px; min-width:86px;}
@@ -2657,7 +2659,45 @@ table.tbl th.num, table.tbl td.num { text-align: center; }
   .verdict-actions .va-hint{width:100%;margin-left:0;}
   .btn-verdict{height:32px;padding:0 14px;}
 }
+/* ---- 员工页筛选条（2026-11-30）：独立前缀，别和通用 .flt-bar 打架 ---- */
+.stf-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0 2px;}
+.stf-bar .select{width:auto;min-width:136px;padding:7px 10px;font-size:13px;}
+.stf-bar .stf-q{width:200px;padding:7px 10px;font-size:13px;}
+.stf-bar .stf-chip{
+  padding:7px 12px;border:1px solid var(--line);border-radius:999px;background:var(--panel);
+  font-size:13px;font-weight:600;color:var(--text-2);margin:0;border-bottom:1px solid var(--line);
+}
+.stf-bar .stf-chip:hover{border-color:var(--line-2);color:var(--text);}
+.stf-bar .stf-chip.active{background:var(--brand);border-color:var(--brand);color:#fff;}
+.stf-cnt{margin-left:auto;font-size:12.5px;color:var(--text-3);}
+@media (max-width:900px){
+  .stf-bar .stf-q{width:100%;}
+  .stf-cnt{margin-left:0;}
+}
 
+/* 2026-12-11 职位下拉：要留出右侧箭头的位置，高度跟 chip 对齐，否则字和箭头挤在一起看着像被切了一半 */
+.stf-bar .select{height:34px;min-height:34px;min-width:150px;padding:0 30px 0 12px;line-height:32px;font-size:13px;}
+
+
+
+/* ===== 首屏骨架（2026-12-12）：JS 没跑完先显示品牌 + 转圈，别对着白屏 ===== */
+#boot-mask{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:26px;background:var(--bg);}
+#boot-mask.bm-out{opacity:0;transition:opacity .2s ease;}
+.bm-brand{display:flex;flex-direction:column;align-items:center;gap:2px;}
+.bm-logo{width:46px;height:46px;border-radius:13px;background:var(--brand);color:#fff;
+  display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:700;
+  margin-bottom:8px;letter-spacing:1px;}
+.bm-name{font-size:15px;font-weight:700;color:var(--text);letter-spacing:.5px;}
+.bm-sub{font-size:12px;color:var(--text-3);}
+.bm-spin{width:22px;height:22px;border-radius:50%;border:2px solid var(--line);
+  border-top-color:var(--brand);animation:bm-rot .7s linear infinite;}
+@keyframes bm-rot{to{transform:rotate(360deg);}}
+html.booting #login-view{display:none !important;}
+/* 手机上把骨架居中的位置抬一点，别压到底部导航 */
+@media (max-width:900px){#boot-mask{gap:20px;}}
+
+/* ===== 以下从正式合并：登录页扫码面板 / 其他方式登录（2026-11-25） ===== */
 /* ---------- 登录页：其他方式登录（2026-11-25） ---------- */
 .login-alt{margin-top:18px;}
 .login-alt-title{font-size:12px;color:var(--text-3);margin-bottom:10px;}
@@ -2695,3 +2735,8 @@ table.tbl th.num, table.tbl td.num { text-align: center; }
 .qr-mask-t{font-size:30px;font-weight:700;color:#1677FF;line-height:1;}
 .qr-mask-s{font-size:12.5px;color:var(--text-2);line-height:1.5;}
 .qr-mask.err .qr-mask-t{color:#F54A45;}
+
+
+/* ===== 首屏骨架（2026-12-12）：JS 没跑完先显示品牌 + 转圈，别对着白屏 ===== */
+#boot-mask{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:26px;background:var(--bg);}

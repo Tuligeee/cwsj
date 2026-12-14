@@ -934,6 +934,30 @@ function openTaskForm(task, onDone, opts) {
   }
   paintPeople();
 
+  /* ---- 可见身份（2026-12-14）：门店里只有勾选的身份能在「我的任务」看到这条 ----
+     默认只勾店长（老任务没有这个字段 = 所有人可见）；一个都不勾不允许保存。 */
+  const LOOK_TIERS = ['店长', '管理组', '技术主管', '技术经理', '技术员', '店员'];
+  /* 新建默认只勾店长；编辑老任务时没这个字段 → 回填「升级前的可见范围」，
+     否则保存一次就把管理组/技术主管悄悄挡在外面了 */
+  const initialLook = (Array.isArray(d.lookTiers) && d.lookTiers.length)
+    ? d.lookTiers
+    : (isEdit ? ['店长', '管理组', '技术主管', '技术经理'] : ['店长']);
+  const lookSet = new Set(initialLook);
+  const lookBox = h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap', margin: 0 } });
+  function paintLook() {
+    clear(lookBox);
+    LOOK_TIERS.forEach((t) => {
+      lookBox.appendChild(h('div', {
+        class: 'tab stf-chip' + (lookSet.has(t) ? ' active' : ''),
+        onclick: () => {
+          if (lookSet.has(t)) lookSet.delete(t); else lookSet.add(t);
+          paintLook();
+        },
+      }, t));
+    });
+  }
+  paintLook();
+
   const body = h('div', {}, [
     fgroup('任务标题', ref.title, null, true),
     fgroup('任务说明', ref.content, '门店在任务卡片上会看到这段说明', true),
@@ -944,6 +968,7 @@ function openTaskForm(task, onDone, opts) {
       switchNode(privacy, '隐私任务（只有我和下面勾选的人能看到）', v => { privacy = v; paintPeople(); }),
       peopleBox
     ]), '不勾 = 全总部可见；门店不受影响，被派到的门店照样能看到并提交'),
+    fgroup('可见身份', lookBox, '门店里只有勾选的身份能在「我的任务」看到这条；店长默认勾选，可取消。不勾任何身份无法发布'),
     fgroup('重要程度', star, '影响门店端任务的排序与提醒强度'),
     fgroup('提醒门店', h('div', { class: 'rm-box' }, [
       h('div', { class: 'rm-head' }, [
@@ -978,6 +1003,7 @@ function openTaskForm(task, onDone, opts) {
           if (cycle !== 'once' && !ref.time.value) { toast('请设置截止时刻', 'err'); return; }
           if (dueNextDayBad()) { toast('次日截止最晚 06:00，请把时刻改到 00:00–06:00 之间', 'err'); return; }
           if (cycle === 'once' && !ref.deadline.value) { toast('请设置截止时间', 'err'); return; }
+          if (!lookSet.size) { toast('至少选一个能看到这条任务的身份', 'err'); return; }
           /* 日期校验（2026-10-30）：截止不能早于现在；结束日期不能早于开始日期 */
           if (cycle === 'once') {
             const dl = new Date(ref.deadline.value).getTime();
@@ -1002,10 +1028,9 @@ function openTaskForm(task, onDone, opts) {
             deadline: cycle === 'once' ? new Date(ref.deadline.value).toISOString() : null,
             storeIds: storeIds, priority: priority,
             privacy: privacy, visibleTo: privacy ? Array.from(visibleSet) : [],
+            lookTiers: Array.from(lookSet),
             remindBeforeMin: Number(remindMin) || 0, remindOverdue: remindOverdue,
             images: images.slice(), links: links.filter(l => l.url && /^https?:/i.test(l.url)),
-            /* 只有「新建」才把生效日顺延到下一个周期；编辑已下发任务原样保留，
-               否则改一次门店就把本期整期作废（2026-11-25 社保处理踩过） */
             startDate: resolveStartDate({
               isEdit: isEdit,
               startDate: ref.startDate.value,
@@ -1911,12 +1936,12 @@ function pageAdmin() {
 
   function paint() {
     clear(tabsBar);
-    [['store', '门店与分区'], ['account', '部门与账号'], ['audit', '操作日志'], ['ding', '钉钉提醒']].forEach(([k, l]) => {
+    [['store', '部门'], ['staff', '人员'], ['audit', '操作日志'], ['ding', '钉钉提醒']].forEach(([k, l]) => {
       tabsBar.appendChild(h('div', { class: 'tab' + (tab === k ? ' active' : ''), onclick: () => { tab = k; _adminTab = k; paint(); } }, l));
     });
     clear(body);
     if (tab === 'store') paintStoreTab();
-    else if (tab === 'account') paintAccountTab();
+    else if (tab === 'staff') paintStaffTab();
     else if (tab === 'audit') paintAuditTab();
     else if (tab === 'ding') paintDingTab();
     else paintSnapTab();
@@ -2440,49 +2465,99 @@ function pageAdmin() {
     }, '+ 新增分区'));
     body.appendChild(h('div', { class: 'sub-group' }, [h('h4', {}, '门店分区'), regionBar]));
 
-    /* 门店表 */
-    const rows = state.stores.map(s => {
-      const r = state.regions.find(x => x.id === s.regionId);
-      const regionSel = selectNode([{ v: '', t: '未分区' }].concat(state.regions.map(x => ({ v: x.id, t: x.name }))), s.regionId || '', {
-        style: { width: '120px' }, onchange: async e => { await updateStore(s.id, { regionId: e.target.value || null }); toast('已更新分区'); paint(); }
-      });
-      return h('tr', { style: s.enabled === false ? { opacity: '.5' } : null }, [
-        h('td', {}, [h('div', { style: { fontWeight:'700' } }, s.name), h('div', { class: 'fhint', style: { margin: 0 } }, s.id + ' · ' + s.addr)]),
-        h('td', {}, s.account || s.code),
-        h('td', {}, s.mgr),
-        h('td', {}, s.city),
-        h('td', {}, regionSel),
-        h('td', {}, s.enabled === false ? tagNode('已停用', 'tag-red') : tagNode('正常', 'tag-green')),
-        h('td', { class: 'op-cell' }, rowActions(
-          h('button', { class: 'btn btn-xs', onclick: () => openStoreEditor(s, paint) }, '编辑'),
-          [
-            ['重置密码', () => openResetPwd(s, paint)],
-            [s.enabled === false ? '启用账号' : '停用账号', () => confirmDialog({
-              title: (s.enabled === false ? '启用' : '停用') + '门店账号', okText: s.enabled === false ? '启用' : '停用',
-              message: s.enabled === false ? '启用后「' + (s.account || s.code) + '」可重新登录。' : '停用后「' + (s.account || s.code) + '」将无法登录系统，历史数据保留。', danger: s.enabled !== false,
-              onOk: async () => { await updateStore(s.id, { enabled: s.enabled === false }); toast('已' + (s.enabled === false ? '启用' : '停用')); paint(); }
-            })],
-            ['删除门店', () => confirmDialog({
-              title: '删除门店', message: '将删除「' + s.name + '」及其全部任务完成记录，不可恢复！确定继续？', danger: true, okText: '确认删除',
-              onOk: async () => { await removeStore(s.id); toast('门店已删除'); paint(); }
-            }), 'danger']
-          ]
-        ))
-      ]);
-    });
-    const tbl = h('table', { class: 'tbl' }, [
-      h('thead', {}, h('tr', {}, [
-        h('th', {}, '门店'), h('th', {}, '账号'), h('th', {}, '店长'), h('th', {}, '城市'), h('th', {}, '所属分区'), h('th', {}, '状态'), h('th', {}, '操作')
-      ])),
-      h('tbody', {}, rows)
-    ]);
+    /* 部门表：总部（虚拟）+ 门店；人数从人员表按部门聚合 */
+    const tblBox = h('div', { class: 'tbl-wrap mt10' });
     body.appendChild(h('div', { class: 'sub-group' }, [
       h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center' } }, [
-        h('h4', { style: { margin: 0 } }, '门店账号（' + state.stores.length + '）'),
-        h('button', { class: 'btn btn-sm btn-primary m2-hide-mobile', onclick: () => openStoreEditor(null, paint) }, '+ 新增门店')
+        h('h4', { style: { margin: 0 } }, '部门（总部 + ' + state.stores.length + ' 家门店）'),
+        h('div', { class: 'row', style: { gap: '8px', margin: 0 } }, [
+          h('button', {
+            class: 'btn btn-sm',
+            onclick: async (e) => {
+              const btn = e.currentTarget;
+              btn.disabled = true; btn.textContent = '查钉钉…';
+              try {
+                const r = await Api.syncDingStores({ apply: false });
+                const cands = r.candidates || [];
+                btn.disabled = false; btn.textContent = '同步钉钉门店';
+                if (!cands.length) { toast('钉钉里没有新门店（都已同步）', 'ok'); return; }
+                confirmDialog({
+                  title: '发现 ' + cands.length + ' 个新门店',
+                  message: '钉钉里这些部门平台还没有，点「同步」就会建店并给里面的人建号：\n'
+                    + cands.map((c) => '· ' + c.name + '（' + c.city + '）').join('\n'),
+                  okText: '同步 ' + cands.length + ' 个',
+                  onOk: async () => {
+                    const a = await Api.syncDingStores({ apply: true });
+                    const st = (a.provision && a.provision.stat) || {};
+                    toast('已建 ' + (a.created || []).length + ' 家店，新建号 ' + (st.created || 0) + ' 个', 'ok');
+                    paint();
+                  },
+                });
+              } catch (err) {
+                btn.disabled = false; btn.textContent = '同步钉钉门店';
+                toast(err.message, 'err');
+              }
+            },
+          }, '同步钉钉门店'),
+          h('button', { class: 'btn btn-sm btn-primary m2-hide-mobile', onclick: () => openStoreEditor(null, paint) }, '+ 新增门店'),
+        ])
       ]),
-      h('div', { class: 'tbl-wrap mt10' }, tbl)
+      tblBox,
+      h('div', { class: 'fhint mt10', text: '总部是虚拟部门：总部人员挂它，切到「总部」才有管理视角。门店旧账号已停用，人员统一用手机号登录。' })
     ]));
+
+    const counts = {};
+    function renderDeptTable() {
+      const head = h('tr', {}, [h('th', {}, '部门'), h('th', {}, '类型'), h('th', {}, '城市'),
+        h('th', {}, '负责人'), h('th', {}, '人数'), h('th', {}, '分区'), h('th', {}, '状态'), h('th', {}, '操作')]);
+      const hqRow = h('tr', {}, [
+        h('td', {}, [h('div', { style: { fontWeight: '700' } }, '总部'),
+          h('div', { class: 'fhint', style: { margin: 0 } }, '虚拟部门 · HQ')]),
+        h('td', {}, tagNode('总部', 'tag-blue')),
+        h('td', {}, '—'),
+        h('td', {}, '—'),
+        h('td', {}, String(counts.HQ || 0)),
+        h('td', {}, '—'),
+        h('td', {}, tagNode('正常', 'tag-green')),
+        h('td', { class: 'op-cell' }, h('span', { class: 'fhint' }, '不可删'))
+      ]);
+      const rows = state.stores.map((s) => {
+        const regionSel = selectNode([{ v: '', t: '未分区' }].concat(state.regions.map((x) => ({ v: x.id, t: x.name }))), s.regionId || '', {
+          style: { width: '120px' },
+          onchange: async (e) => { await updateStore(s.id, { regionId: e.target.value || null }); toast('已更新分区'); paint(); },
+        });
+        return h('tr', { style: s.enabled === false ? { opacity: '.5' } : null }, [
+          h('td', {}, [
+            h('div', { style: { fontWeight: '700' } }, s.name),
+            h('div', { class: 'fhint', style: { margin: 0 } },
+              s.id + (s.addr ? ' · ' + s.addr : '') + (s.joinedAt ? ' · 加入 ' + String(s.joinedAt).slice(0, 10) : '')),
+          ]),
+          h('td', {}, tagNode('门店', 'tag-line')),
+          h('td', {}, s.city || '—'),
+          h('td', {}, s.mgr || '—'),
+          h('td', {}, String(counts[s.id] || 0)),
+          h('td', {}, regionSel),
+          h('td', {}, s.enabled === false ? tagNode('已停用', 'tag-red') : tagNode('正常', 'tag-green')),
+          h('td', { class: 'op-cell' }, rowActions(
+            h('button', { class: 'btn btn-xs', onclick: () => openStoreEditor(s, paint) }, '编辑'),
+            [
+              ['删除门店', () => confirmDialog({
+                title: '删除门店', message: '将删除「' + s.name + '」及其全部任务完成记录，不可恢复！确定继续？', danger: true, okText: '确认删除',
+                onOk: async () => { await removeStore(s.id); toast('门店已删除'); paint(); },
+              }), 'danger'],
+            ]
+          ))
+        ]);
+      });
+      clear(tblBox);
+      tblBox.appendChild(h('table', { class: 'tbl' }, [h('thead', {}, head), h('tbody', {}, [hqRow].concat(rows))]));
+    }
+
+    renderDeptTable();   /* 先出表（人数为 0），人数拿到后重画一次 */
+    Api.adminPeople({ limit: 1000 }).then((r) => {
+      (r.rows || []).forEach((u) => (u.depts || []).forEach((d) => { counts[d] = (counts[d] || 0) + 1; }));
+      renderDeptTable();
+    }).catch(() => {});
   }
 
   /* 重置密码：换店长时收回旧密码的唯一手段（账号属于门店，不随人走） */
@@ -2518,9 +2593,6 @@ function pageAdmin() {
       addr: inputNode({ value: s.addr || '', placeholder: '商场 + 楼层 + 铺位号' }),
       mgr: inputNode({ value: s.mgr || '', placeholder: '店长姓名' }),
       phone: inputNode({ value: s.phone || '', placeholder: '联系电话' }),
-      /* 登录账号绑 account（拼音号），不是内部编号 code；密码留空 = 不修改 */
-      account: inputNode({ value: s.account || '', placeholder: '英文/数字，如 nanchang1' }),
-      pwd: inputNode({ value: '', placeholder: isNew ? '留空则用初始密码' : '留空则不修改' }),
       /* 加入日期：留空 = 从任务起始就算（老店保持原样）；填了 = 之前的期次不算应完成 */
       joinedAt: h('input', { class: 'inp', type: 'date', value: (s.joinedAt || '').slice(0, 10) })
     };
@@ -2532,8 +2604,6 @@ function pageAdmin() {
         fgroup('城市', ref.city, null, true),
         fgroup('详细地址', ref.addr),
         fgroup('店长', ref.mgr, null, true),
-        fgroup('登录账号', ref.account, null, true),
-        fgroup('登录密码', ref.pwd, null, true),
         fgroup('联系电话', ref.phone),
         fgroup('所属分区', regionSel),
         fgroup('加入日期', ref.joinedAt, '新店填上线日期，之前的历史期次不算「应完成」；老店留空')
@@ -2543,15 +2613,14 @@ function pageAdmin() {
         h('button', {
           class: 'btn btn-primary', onclick: async () => {
             if (!ref.name.value.trim() || !ref.city.value.trim() || !ref.mgr.value.trim()) { toast('请填写门店名称 / 城市 / 店长', 'err'); return; }
-            const account = ref.account.value.trim();
-            if (!account) { toast('请填写登录账号', 'err'); return; }
-            const dup = state.stores.find(x => (x.account || x.code) === account && x.id !== s.id)
-              || state.hq.find(x => x.account === account);
-            if (dup) { toast('账号 ' + account + ' 已被使用', 'err'); return; }
+            /* 门店不再有登录账号：内部编号当 account 占位，登录一律走人员手机号 */
+            const account = s.account || s.code || ('dept' + Date.now());
+            const dup = state.stores.find(x => (x.account || x.code) === account && x.id !== s.id);
+            if (dup) { toast('门店编号冲突：' + account + '，请重试', 'err'); return; }
             const patch = {
               name: ref.name.value.trim(), city: ref.city.value.trim(), addr: ref.addr.value.trim(),
               mgr: ref.mgr.value.trim(), phone: ref.phone.value.trim(),
-              account, pwd: ref.pwd.value.trim(),
+              account, pwd: '',
               regionId: regionSel.value || null,
               joinedAt: ref.joinedAt.value || ''
             };
@@ -2642,6 +2711,391 @@ function pageAdmin() {
       h('div', { class: 'tbl-wrap mt10' }, tbl),
       h('div', { class: 'fhint mt10', text: '权限说明：「管委会」可评估门店需求并派发责任人；「管理员」可进入管理员后台维护门店、分区、部门、账号与权限。' })
     ]));
+  }
+
+  /* ---------- 人员（手机号即账号） ----------
+     2026-11-30：门店侧的人由钉钉同步自动建号，这里只做两件事：
+     看名单、改角色/开关。角色一改立即生效（服务端每次请求回库读角色）。 */
+  function paintStaffTabLegacy() {
+    const f = { store: '', role: '', enabled: false, q: '' };
+    const info = h('span', { class: 'stf-cnt' }, '加载中…');
+    const tblBox = h('div', { class: 'tbl-wrap mt10' });
+    const storeName = {};
+    (state.stores || []).forEach(s => { storeName[s.id] = s.name; });
+
+    /* 筛选条：选择器只占自己的宽度，角色用 chip（选项少，点一下比拉下拉快） */
+    const storeSel = selectNode([{ v: '', t: '全部门店' }].concat(
+      (state.stores || []).map(s => ({ v: s.id, t: s.name }))), '', { 'aria-label': '按门店筛选' });
+    storeSel.addEventListener('change', () => { f.store = storeSel.value; load(); });
+
+    const roleWrap = h('div', { class: 'row', style: { gap: '6px', margin: '0' } });
+    function paintRoles() {
+      clear(roleWrap);
+      [['', '全部角色'], ['店长', '店长'], ['管理组', '管理组'], ['员工', '员工']].forEach(([v, t]) => {
+        roleWrap.appendChild(h('div', {
+          class: 'tab stf-chip' + (f.role === v ? ' active' : ''),
+          onclick: () => { f.role = v; paintRoles(); load(); }
+        }, t));
+      });
+    }
+    paintRoles();
+
+    const qInput = h('input', { class: 'input stf-q', placeholder: '搜姓名或手机号', 'aria-label': '搜索姓名或手机号' });
+    let qTimer = null;
+    qInput.addEventListener('input', () => {
+      clearTimeout(qTimer);
+      qTimer = setTimeout(() => { f.q = qInput.value.trim(); load(); }, 250);
+    });
+
+    const onChip = h('div', {
+      class: 'tab stf-chip' + (f.enabled ? ' active' : ''),
+      onclick: () => {
+        f.enabled = !f.enabled;
+        onChip.classList.toggle('active', f.enabled);
+        load();
+      }
+    }, '只看可登录');
+
+    const bar = h('div', { class: 'stf-bar' }, [storeSel, roleWrap, qInput, onChip, info]);
+
+    body.appendChild(h('div', { class: 'sub-group' }, [
+      h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center' } }, [
+        h('h4', { style: { margin: 0 } }, '员工'),
+        h('button', {
+          class: 'btn btn-sm',
+          onclick: async (e) => {
+            const btn = e.currentTarget;
+            btn.disabled = true; btn.textContent = '同步中…';
+            try {
+              const r = await Api.dingRefresh();
+              const s = (r.provision && r.provision.stat) || {};
+              toast('同步完成：新增 ' + (s.created || 0) + ' · 更新 ' + (s.updated || 0)
+                + ' · 离职停用 ' + ((r.offboarded && r.offboarded.changes) || 0));
+              load();
+            } catch (err) { toast(err.message, 'err'); }
+            btn.disabled = false; btn.textContent = '同步钉钉';
+          }
+        }, '同步钉钉')
+      ]),
+      h('div', { class: 'fhint', style: { margin: '4px 0 0' },
+        text: '手机号即登录账号，初始密码统一；改角色立即生效，停用后该手机号登录不了。' }),
+      bar, tblBox
+    ]));
+
+    async function load() {
+      info.textContent = '加载中…';
+      try {
+        const r = await Api.staffList({ store: f.store, role: f.role, enabled: f.enabled ? '1' : '', q: f.q });
+        render(r.rows || []);
+      } catch (e) {
+        clear(tblBox);
+        info.textContent = '加载失败：' + e.message;
+      }
+    }
+
+    function render(rows) {
+      info.textContent = '共 ' + rows.length + ' 人';
+      if (!rows.length) {
+        clear(tblBox);
+        tblBox.appendChild(h('div', { class: 'fhint', text: '没有符合条件的人。' }));
+        return;
+      }
+      const trs = rows.map(u => {
+        const rolePick = selectNode([{ v: '店长', t: '店长' }, { v: '管理组', t: '管理组' }, { v: '员工', t: '员工' }], u.role);
+        rolePick.setAttribute('aria-label', u.name + ' 的角色');
+        rolePick.style.width = '96px';
+        rolePick.addEventListener('change', async () => {
+          try {
+            await Api.staffRole(u.id, rolePick.value, u.enabled ? 1 : 0);
+            toast(u.name + ' → ' + rolePick.value, 'ok');
+            load();
+          } catch (e) { toast(e.message, 'err'); load(); }
+        });
+        return h('tr', { 'data-staff-id': u.id, style: u.enabled ? null : { opacity: '.55' } }, [
+          h('td', {}, [h('div', { style: { fontWeight: '700' } }, u.name),
+            h('div', { class: 'fhint', style: { margin: 0 } }, u.title || '—')]),
+          h('td', {}, u.mobile || '—'),
+          h('td', {}, storeName[u.store_id] || u.store_id || '—'),
+          h('td', {}, rolePick),
+          h('td', {}, u.enabled ? tagNode('可登录', 'tag-green') : tagNode('停用', 'tag-red')),
+          h('td', { class: 'op-cell' }, h('button', {
+            class: 'btn btn-xs',
+            onclick: () => confirmDialog({
+              title: (u.enabled ? '停用' : '启用') + '人员',
+              message: (u.enabled ? '停用后「' + u.name + '」的手机号将无法登录。' : '启用后「' + u.name + '」可用手机号 + 初始密码登录。'),
+              danger: !!u.enabled,
+              okText: u.enabled ? '停用' : '启用',
+              onOk: async () => {
+                await Api.staffRole(u.id, u.role, u.enabled ? 0 : 1);
+                toast('已' + (u.enabled ? '停用' : '启用'));
+                load();
+              }
+            })
+          }, u.enabled ? '停用' : '启用'))
+        ]);
+      });
+      clear(tblBox);
+      tblBox.appendChild(h('table', { class: 'tbl' }, [
+        h('thead', {}, h('tr', {}, [
+          h('th', {}, '姓名 / 职务'), h('th', {}, '手机号'), h('th', {}, '门店'),
+          h('th', {}, '角色'), h('th', {}, '状态'), h('th', {}, '操作')
+        ])),
+        h('tbody', {}, trs)
+      ]));
+    }
+
+    load();
+  }
+
+  /* ---------- 人员（手机号即账号 / 多部门 / 档位）2026-12-11 ----------
+     一个人一个账号，可挂多个部门；档位决定能干什么，部门决定能看哪家店。 */
+  const PERSON_TIERS = ['店长', '管理组', '技术', '店员', '总部'];
+
+  /* 重置某个人的人员账号密码（管理员用；登录账号 = 手机号） */
+  function openResetPersonPwd(row) {
+    const pwd = inputNode({ value: '', placeholder: '新密码，至少 6 位；留空用初始密码 Cwsj123456' });
+    const inst = openModal({
+      title: '重置密码 · ' + row.name,
+      sub: '账号 ' + (row.mobile || ''),
+      narrow: true,
+      body: fgroup('新密码', pwd, '重置后旧密码立即失效，把这串密码告诉本人'),
+      footer: [
+        h('button', { class: 'btn', onclick: () => inst.close() }, '取消'),
+        h('button', {
+          class: 'btn btn-primary',
+          onclick: async () => {
+            const v = pwd.value.trim() || 'Cwsj123456';
+            if (v.length < 6) { toast('新密码至少 6 位', 'err'); return; }
+            try {
+              const r = await Api.adminResetPwd({ id: row.id }, v);
+              toast((r && r.msg) || '密码已重置', 'ok');
+              inst.close();
+            } catch (e) { toast(e.message, 'err'); }
+          },
+        }, '确认重置'),
+      ],
+    });
+  }
+
+  function openPersonEditor(row, opts, onDone) {
+    const isNew = !row;
+    const src = row || { name: '', mobile: '', depts: ['HQ'], tier: '店员', position: '', enabled: true };
+    const nameI = inputNode({ value: src.name || '', placeholder: '姓名' });
+    const mobileI = inputNode({ value: src.mobile || '', placeholder: '11 位手机号（登录账号）' });
+    const posI = inputNode({ value: src.position || '', placeholder: '职位，例如 运营总监 / 店助 / 游乐教练' });
+    const tierSel = selectNode(PERSON_TIERS.map((t) => ({ v: t, t })), src.tier || '店员');
+    const onI = h('input', { type: 'checkbox' });
+    onI.checked = src.enabled !== false;
+    const adminI = h('input', { type: 'checkbox' });
+    adminI.checked = !!src.admin;
+    const commitI = h('input', { type: 'checkbox' });
+    commitI.checked = !!src.committee;
+    const picked = new Set((src.depts || []).slice());
+    const deptBox = h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px 16px', maxHeight: '200px', overflow: 'auto', padding: '4px 0' } });
+    (opts.depts || []).forEach((d) => {
+      const cb = h('input', { type: 'checkbox' });
+      cb.checked = picked.has(d.id);
+      cb.addEventListener('change', () => { if (cb.checked) picked.add(d.id); else picked.delete(d.id); });
+      deptBox.appendChild(h('label', { style: { display: 'flex', alignItems: 'center', gap: '5px', fontWeight: '400' } }, [cb, d.name]));
+    });
+
+    const inst = openModal({
+      title: isNew ? '新增人员' : '编辑人员',
+      body: h('div', {}, [
+        h('div', { class: 'fgrid c2' }, [
+          fgroup('姓名', nameI, null, true),
+          fgroup('手机号（账号）', mobileI, null, true),
+          fgroup('职位', posI, null, true),
+          fgroup('权限档位', tierSel, null, true),
+          fgroup('可登录', h('label', { class: 'switch' }, [onI, h('span', { text: '允许用手机号登录' })]))
+        ]),
+        h('div', { class: 'fgroup' }, [
+          h('label', {}, ['总部身份（只有挂「总部」部门时生效）']),
+          h('label', { class: 'switch' }, [adminI, h('span', { text: '管理员（可进管理员后台、维护人员与部门）' })]),
+          h('label', { class: 'switch', style: { marginTop: '6px' } }, [commitI, h('span', { text: '管委会（可评估提需、派发）' })])
+        ]),
+        h('div', { class: 'fgroup' }, [
+          h('label', {}, ['部门（可多选，第一个门店为主归属）']),
+          deptBox,
+          h('div', { class: 'fhint', style: { marginTop: '6px' }, text: '挂「总部」＝能切到总部视角（管理员才有后台权限）；挂门店＝门店视角。' })
+        ])
+      ]),
+      footer: [
+        isNew ? null : h('button', {
+          class: 'btn btn-danger',
+          style: { marginRight: 'auto' },
+          onclick: () => confirmDialog({
+            title: '删除人员',
+            message: '确定删除「' + src.name + '」？删除后这个手机号不能再登录，历史记录保留；'
+              + '如果这个人是从钉钉同步来的，下次同步会把他重新建回来。',
+            danger: true, okText: '删除',
+            onOk: async () => {
+              try {
+                await Api.adminPeopleDelete(row.id);
+                toast('已删除 ' + src.name, 'ok');
+                inst.close(); onDone && onDone();
+              } catch (e) { toast(e.message, 'err'); }
+            },
+          }),
+        }, '删除'),
+        isNew ? null : h('button', {
+          class: 'btn',
+          style: { marginRight: '8px' },
+          onclick: () => openResetPersonPwd(src),
+        }, '重置密码'),
+        h('button', { class: 'btn', onclick: () => inst.close() }, '取消'),
+        h('button', {
+          class: 'btn btn-primary',
+          onclick: async (e) => {
+            const btn = e.currentTarget;
+            const payload = {
+              name: nameI.value.trim(), mobile: mobileI.value.trim(), position: posI.value.trim(),
+              depts: Array.from(picked), tier: tierSel.value, enabled: onI.checked ? 1 : 0,
+              admin: adminI.checked, committee: commitI.checked,
+            };
+            if (!payload.name) { toast('请填姓名', 'err'); return; }
+            if (!/^1\d{10}$/.test(payload.mobile)) { toast('手机号要 11 位', 'err'); return; }
+            if (!payload.depts.length) { toast('至少选一个部门', 'err'); return; }
+            btn.disabled = true;
+            try {
+              if (isNew) await Api.adminPeopleCreate(payload);
+              else await Api.adminPeoplePatch(row.id, payload);
+              toast(isNew ? '已新增' : '已保存', 'ok');
+              inst.close(); onDone && onDone();
+            } catch (err) { toast(err.message, 'err'); }
+            btn.disabled = false;
+          }
+        }, isNew ? '新增' : '保存')
+      ]
+    });
+  }
+
+  function paintStaffTab() {
+    const f = { dept: '', position: '', enabled: false, q: '' };
+    const info = h('span', { class: 'stf-cnt' }, '加载中…');
+    const tblBox = h('div', { class: 'tbl-wrap mt10' });
+    let OPT = { depts: [{ id: 'HQ', name: '总部' }], tiers: PERSON_TIERS };
+    /* 部门名优先用门店表兜底：选项还没加载完也不会显示成 ST01 */
+    const storeNameOf = {};
+    (state.stores || []).forEach((s) => { storeNameOf[s.id] = s.name; });
+    const deptName = (id) => {
+      if (id === 'HQ') return '总部';
+      const d = (OPT.depts || []).find((x) => x.id === id);
+      return (d && d.name) || storeNameOf[id] || id;
+    };
+
+    /* 筛选：部门用 chips（南昌一店 / 南昌二店 …），职位用下拉（店长 / 管理组 …） */
+    const deptChips = h('div', { class: 'row', style: { gap: '6px', margin: '0', flexWrap: 'wrap' } });
+    function paintDeptChips() {
+      clear(deptChips);
+      [['', '全部部门']].concat((OPT.depts || []).map((d) => [d.id, d.name])).forEach(([v, t]) => {
+        deptChips.appendChild(h('div', {
+          class: 'tab stf-chip' + (f.dept === v ? ' active' : ''),
+          onclick: () => { f.dept = v; paintDeptChips(); load(); },
+        }, t));
+      });
+    }
+    paintDeptChips();
+
+    /* 职位下拉：候选来自库里已经出现的具体职位（运营总监 / 店助 / 游乐教练 …） */
+    const posSel = selectNode([{ v: '', t: '全部职位' }], '');
+    posSel.setAttribute('aria-label', '按职位筛选');
+    function paintPosSel() {
+      clear(posSel);
+      posSel.appendChild(h('option', { value: '' }, '全部职位'));
+      ((OPT.positions || PERSON_TIERS) || []).forEach((p) => posSel.appendChild(h('option', { value: p }, p)));
+      posSel.value = f.position || '';
+    }
+    paintPosSel();
+    posSel.addEventListener('change', () => { f.position = posSel.value; load(); });
+
+    const qInput = h('input', { class: 'input stf-q', placeholder: '搜姓名或手机号' });
+    let qTimer = null;
+    qInput.addEventListener('input', () => {
+      clearTimeout(qTimer);
+      qTimer = setTimeout(() => { f.q = qInput.value.trim(); load(); }, 250);
+    });
+    const onChip = h('div', {
+      class: 'tab stf-chip' + (f.enabled ? ' active' : ''),
+      onclick: () => { f.enabled = !f.enabled; onChip.classList.toggle('active', f.enabled); load(); },
+    }, '只看可登录');
+
+    body.appendChild(h('div', {}, [
+      h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center' } }, [
+        h('h4', { style: { margin: 0 } }, '人员'),
+        h('div', { class: 'row', style: { gap: '8px', margin: 0 } }, [
+          h('button', { class: 'btn btn-sm btn-primary', onclick: () => openPersonEditor(null, OPT, load) }, '+ 新增人员'),
+          h('button', {
+            class: 'btn btn-sm',
+            onclick: async (e) => {
+              const btn = e.currentTarget;
+              btn.disabled = true; btn.textContent = '同步中…';
+              try {
+                const r = await Api.dingRefresh();
+                const s = (r.provision && r.provision.stat) || {};
+                toast('同步完成：新增 ' + (s.created || 0) + ' · 更新 ' + (s.updated || 0));
+                load();
+              } catch (err) { toast(err.message, 'err'); }
+              btn.disabled = false; btn.textContent = '同步钉钉';
+            },
+          }, '同步钉钉')
+        ])
+      ]),
+      h('div', { class: 'fhint', style: { margin: '4px 0 0' }, text: '一个人一个账号（手机号），可挂多个部门；职位决定能干什么，部门决定能看哪家店。' }),
+      h('div', { class: 'stf-bar' }, [deptChips, posSel, qInput, onChip, info]),
+      tblBox
+    ]));
+
+    async function load() {
+      info.textContent = '加载中…';
+      try {
+        const r = await Api.adminPeople({ dept: f.dept, position: f.position, enabled: f.enabled ? '1' : '', q: f.q });
+        render(r.rows || []);
+      } catch (e) { clear(tblBox); info.textContent = '加载失败：' + e.message; }
+    }
+
+    function render(rows) {
+      info.textContent = '共 ' + rows.length + ' 人';
+      if (!rows.length) { clear(tblBox); tblBox.appendChild(h('div', { class: 'fhint', text: '没有符合条件的人。' })); return; }
+      const trs = rows.map((u) => h('tr', { style: u.enabled ? null : { opacity: '.55' } }, [
+        h('td', {}, h('div', { style: { fontWeight: '700' } }, u.name)),
+        h('td', {}, u.mobile || '—'),
+        h('td', {}, (u.depts || []).map(deptName).join(' / ') || '—'),
+        h('td', {}, u.position || u.title || '—'),
+        h('td', {}, u.enabled ? tagNode('可登录', 'tag-green') : tagNode('停用', 'tag-red')),
+        h('td', { class: 'op-cell' }, [
+          h('button', { class: 'btn btn-xs', onclick: () => openPersonEditor(u, OPT, load) }, '编辑'),
+          h('button', {
+            class: 'btn btn-xs',
+            onclick: () => confirmDialog({
+              title: (u.enabled ? '停用' : '启用') + '人员',
+              message: (u.enabled ? '停用后「' + u.name + '」的手机号将无法登录。' : '启用后「' + u.name + '」可用手机号登录。'),
+              danger: !!u.enabled, okText: u.enabled ? '停用' : '启用',
+              onOk: async () => {
+                await Api.adminPeoplePatch(u.id, { enabled: u.enabled ? 0 : 1 });
+                toast('已' + (u.enabled ? '停用' : '启用'));
+                load();
+              },
+            })
+          }, u.enabled ? '停用' : '启用')
+        ])
+      ]));
+      clear(tblBox);
+      tblBox.appendChild(h('table', { class: 'tbl' }, [
+        h('thead', {}, h('tr', {}, [h('th', {}, '姓名'), h('th', {}, '手机号'), h('th', {}, '部门'),
+          h('th', {}, '职位'), h('th', {}, '状态'), h('th', {}, '操作')])),
+        h('tbody', {}, trs)
+      ]));
+    }
+
+    Api.adminPeopleOptions().then((r) => {
+      OPT = r;
+      paintDeptChips();
+      paintPosSel();
+      load();          /* 选项到位后重渲染一遍，部门列才会是店名而不是 STxx */
+    }).catch(() => {});
+
+    load();
   }
 
   function openHqUserEditor(u, onDone) {

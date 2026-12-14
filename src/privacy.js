@@ -10,13 +10,51 @@
 
 const REDACT_KEEP = ['id', 'cycle', 'time', 'weekday', 'monthDay', 'deadline', 'startDate', 'stopDate', 'status'];
 
-function canSeeTask(actor, t) {
+/* 门店里的「身份」：任务可以被限定只给某几档人看（2026-12-14）。
+   老门店账号 = 店长；人员账号按职位细分（技术主管 / 技术经理 要能和普通技术员区分开）。 */
+const LOOK_TIERS = ['店长', '管理组', '技术主管', '技术经理', '技术员', '店员'];
+
+function identityOf(actor) {
+  if (!actor) return '';
+  if (actor.type === 'store') return '店长';
+  if (actor.type !== 'staff') return '';
+  const pos = String(actor.position || '');
+  if (/技术总监|技术经理/.test(pos)) return '技术经理';
+  if (/技术主管/.test(pos)) return '技术主管';
+  if (actor.tier === '店长') return '店长';
+  if (actor.tier === '管理组') return '管理组';
+  if (actor.tier === '技术') return '技术员';
+  if (actor.tier === '店员') return '店员';
+  return '';
+}
+
+/* 老任务没有 lookTiers 字段 → 按「升级前的可见范围」算：店长/管理组/技术主管/技术经理
+   （2026-12-14 之前，技术员和店员根本进不了任务页；不能让它们突然看到历史任务） */
+const LEGACY_TIERS = ['店长', '管理组', '技术主管', '技术经理'];
+
+/* 身份可见：没填 lookTiers = 老口径；管理员 / 发布人 / 总部永远能看 */
+function lookOk(actor, t) {
+  const tiers = (Array.isArray(t.lookTiers) && t.lookTiers.length) ? t.lookTiers : LEGACY_TIERS;
+  if (!actor) return false;
+  if (actor.isAdmin) return true;
+  if (actor.isHq || actor.type === 'hq') return true;
+  if (t.creatorId && t.creatorId === actor.id) return true;
+  const id = identityOf(actor);
+  return !!id && tiers.indexOf(id) >= 0;
+}
+
+function privacyOk(actor, t) {
   if (!t || !t.privacy) return true;
   if (!actor) return false;
   if (actor.isAdmin) return true;
   if (t.creatorId === actor.id) return true;
   if (actor.isStore && Array.isArray(t.storeIds) && t.storeIds.indexOf(actor.id) >= 0) return true;
   return Array.isArray(t.visibleTo) && t.visibleTo.indexOf(actor.id) >= 0;
+}
+
+function canSeeTask(actor, t) {
+  if (!t) return false;
+  return privacyOk(actor, t) && lookOk(actor, t);
 }
 
 function redactTask(t) {
@@ -31,4 +69,4 @@ function stripRecord(r) {
   return { id: r.id, taskId: r.taskId, storeId: r.storeId, periodKey: r.periodKey, doneAt: r.doneAt, late: r.late };
 }
 
-module.exports = { canSeeTask, redactTask, stripRecord, REDACT_KEEP };
+module.exports = { canSeeTask, redactTask, stripRecord, REDACT_KEEP, LOOK_TIERS, identityOf, lookOk };

@@ -40,6 +40,8 @@
   async function request(method, path, body) {
     const headers = { 'Content-Type': 'application/json' };
     if (token) headers.Authorization = 'Bearer ' + token;
+    const curStore = localStorage.getItem('cwsj_store_v1');
+    if (curStore) headers['X-CWSJ-Store'] = curStore;
     let res;
     try {
       res = await fetch(BASE + path, {
@@ -76,6 +78,19 @@
 
   const Api = {
     setToken, getToken,
+    /* 当前门店（一人多店切换用）：存本地，随每个请求带 X-CWSJ-Store */
+    getStore() { return localStorage.getItem('cwsj_store_v1') || ''; },
+    setStore(id) {
+      if (id) localStorage.setItem('cwsj_store_v1', String(id));
+      else localStorage.removeItem('cwsj_store_v1');
+    },
+    /* 一钉多身份（张文华三身份）：列出来 + 切换 */
+    async identities() { return request('GET', '/api/me/identities'); },
+    async switchIdentity(id) {
+      const r = await request('POST', '/api/auth/switch', { id });
+      if (r && r.token) { setToken(r.token); version = 0; }
+      return r;
+    },
     get version() { return version; },
 
     async login(account, pwd, role) {
@@ -260,6 +275,58 @@
         }
         toast('保存失败：' + e.message + '（数据仍在本页，请勿关闭）', 'err');
       }
+    },
+
+    /* ---- 人员账号（2026-11-30）----
+       手机号即账号；角色只有 店长 / 管理组 / 员工。管理员后台「人员」页用。 */
+    async staffList(q) {
+      const qs = new URLSearchParams(q || {}).toString();
+      return request('GET', '/api/staff/list' + (qs ? '?' + qs : ''));
+    },
+    async staffRole(id, role, enabled) {
+      return request('POST', '/api/staff/role', { id, role, enabled });
+    },
+    async dingRefresh(body) {
+      return request('POST', '/api/ding/refresh', body || {});
+    },
+    async staffProvision() {
+      return request('POST', '/api/staff/provision', {});
+    },
+
+    /* ---- 管理员维护人员 / 部门 / 职位（2026-12-11）---- */
+    async adminPeople(q) {
+      const qs = new URLSearchParams(q || {}).toString();
+      return request('GET', '/api/admin/people' + (qs ? '?' + qs : ''));
+    },
+    async adminPeopleOptions() {
+      return request('GET', '/api/admin/people/options');
+    },
+    async adminPeoplePatch(id, body) {
+      return request('PATCH', '/api/admin/people/' + encodeURIComponent(id), body);
+    },
+    async adminPeopleCreate(body) {
+      return request('POST', '/api/admin/people', body);
+    },
+    async adminPeopleDelete(id) {
+      return request('DELETE', '/api/admin/people/' + encodeURIComponent(id));
+    },
+    /* 记录按需拉（2026-12-12，从正式合并）：任务详情 / 统计页各拉自己那部分 */
+    async taskRecords(taskId, storeId) {
+      const q = '/api/records?taskId=' + encodeURIComponent(taskId)
+        + (storeId ? '&storeId=' + encodeURIComponent(storeId) : '');
+      return request('GET', q);
+    },
+    async statsRecords(days) {
+      return request('GET', '/api/stats/records?days=' + (days || 30));
+    },
+    /* 本店日志（店长用）：服务端按门店过滤，只回自己店的记录 */
+    async storeAudit(q) {
+      const qs = new URLSearchParams(q || {}).toString();
+      return request('GET', '/api/store/audit' + (qs ? '?' + qs : ''));
+    },
+    /* 从钉钉同步新门店：先 dry-run 拿候选，再 apply 建店 + 建号 */
+    async syncDingStores(body) {
+      return request('POST', '/api/admin/sync/stores', body || {});
     },
   };
 
