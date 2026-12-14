@@ -160,6 +160,10 @@ function pageStaffTasks() {
       const th = thumbsNode(t.images);
       if (th) body.appendChild(th);
     }
+    if (typeof linksNode === 'function') {
+      const tl = linksNode(t.links);
+      if (tl) body.appendChild(tl);
+    }
     body.appendChild(h('div', { class: 'fhint mt10', text: '本店提交记录' }));
     if (!rec) {
       body.appendChild(h('div', { class: 'fhint', text: '这一期还没提交。' }));
@@ -168,6 +172,10 @@ function pageStaffTasks() {
       body.appendChild(h('div', { class: 'rec-full-t', text: rec.text || '（无说明）' }));
       const mv = mediaNode(rec.images, rec.videos);
       if (mv) body.appendChild(mv);
+      if (typeof linksNode === 'function') {
+        const rl = linksNode(rec.links);
+        if (rl) body.appendChild(rl);
+      }
     }
     const footer = [];
     if (canSubmit) {
