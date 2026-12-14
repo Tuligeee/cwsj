@@ -1639,6 +1639,40 @@ require('../import-module')(app, { requireAuth, getState, saveState, log });
 
 /* ---------------- 静态前端 ---------------- */
 /* 开发/迭代期不缓存 JS/CSS，避免浏览器拿旧文件；HTML 也设 no-cache */
+/* ---------------- 静态压缩与缓存（2026-12-14 重做） ----------------
+   域名走的是对方反代，它不转发 Accept-Encoding，也不转发 ETag（实测），
+   所以 gzip 只能在服务端强制发，缓存只能靠 max-age。这里在内存里压一次并按
+   mtime 缓存，不再依赖部署时生成的 .gz 文件（12-14 发版把 .gz 清掉过）。 */
+const _zlib = require('zlib');
+const _gzCache = new Map();
+app.use(function (req, res, next) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  if (!/\.(js|css)$/i.test(req.path)) return next();
+  let rel;
+  try { rel = decodeURIComponent(req.path).replace(/^\/+/, ''); } catch (e) { return next(); }
+  const file = path.join(WEB_DIR, rel);
+  if (file.indexOf(WEB_DIR + path.sep) !== 0) return next();
+  let st;
+  try { st = fs.statSync(file); } catch (e) { return next(); }
+  if (!st.isFile()) return next();
+  const key = file + '|' + st.mtimeMs + '|' + st.size;
+  let buf = _gzCache.get(key);
+  if (!buf) {
+    try { buf = _zlib.gzipSync(fs.readFileSync(file), { level: 9 }); }
+    catch (e) { return next(); }
+    if (_gzCache.size > 80) _gzCache.clear();
+    _gzCache.set(key, buf);
+  }
+  const ext = path.extname(file).toLowerCase();
+  res.setHeader('Content-Encoding', 'gzip');
+  res.setHeader('Content-Type', ext === '.css'
+    ? 'text/css; charset=UTF-8' : 'application/javascript; charset=UTF-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.setHeader('Content-Length', String(buf.length));
+  if (req.method === 'HEAD') return res.end();
+  res.end(buf);
+});
+
 app.use(express.static(WEB_DIR, {
   extensions: ['html'],
   setHeaders: (res, filePath) => {
