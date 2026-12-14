@@ -152,12 +152,15 @@ app.get('/api/bootstrap', requireAuth, (req, res) => {
     const ids = new Set(myTasks.map((t) => t.id));
     /* 统计页要看这家店的全部提交记录（不只当前在跑的任务） */
     let myRecords = (base.records || []).filter((r) => myStores.indexOf(r.storeId) >= 0);
-    /* 首屏只带「每个任务最新一期」（2026-12-12 从正式合并），历史明细走 /api/records */
+    /* 首屏只带「每个任务 × 每店最新一期」（2026-12-12 从正式合并），历史明细走 /api/records。
+       2026-12-14：按任务去重会把多店人员另一家店的记录挤掉（切到二店看不到二店的提交），
+       改成任务 + 门店一起做键。 */
     {
       const latest = {};
       myRecords.forEach((r) => {
-        const cur = latest[r.taskId];
-        if (!cur || String(r.periodKey || '') > String(cur.periodKey || '')) latest[r.taskId] = r;
+        const lk = r.taskId + '@' + r.storeId;
+        const cur = latest[lk];
+        if (!cur || String(r.periodKey || '') > String(cur.periodKey || '')) latest[lk] = r;
       });
       myRecords = Object.keys(latest).map((k) => latest[k]);
     }

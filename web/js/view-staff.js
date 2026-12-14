@@ -80,12 +80,9 @@ function pageStaffTasks() {
   const box = h('div', { class: 'tbl-wrap mt10' });
   let period = 'today';
   const canSubmit = hasCap('store.tasks.submit');
-  const myStores = ((me.storeIds && me.storeIds.length) ? me.storeIds : [me.id]).filter((x) => x !== 'HQ');
-  const multi = myStores.length > 1;
-  const storeNameOf = (id) => {
-    const d = (me.storeList || []).find((x) => x.id === id);
-    return (d && d.name) || id;
-  };
+  /* 2026-12-14：只按「当前部门」算。多店人员切到哪家店就只看那家店的任务与提交记录 ——
+     原来取 storeIds 里第一个命中的店，切到二店还显示一店的行和记录（2026-12-14 录屏发现）。 */
+  const sid = me.id;
 
   function inPeriod(kind, due, now) {
     if (kind === 'all') return true;
@@ -105,8 +102,7 @@ function pageStaffTasks() {
     const out = [];
     (state.tasks || []).forEach((t) => {
       if (t.status !== 'active' || !Array.isArray(t.storeIds)) return;
-      const sid = t.storeIds.find((s) => myStores.indexOf(s) >= 0);
-      if (!sid) return;
+      if (t.storeIds.indexOf(sid) < 0) return;
       const pday = periodDate(t, now);
       const due = occDue(t, pday);
       if (!due || !inPeriod(kind, due, now)) return;
@@ -141,15 +137,12 @@ function pageStaffTasks() {
       }));
       return;
     }
-    const head = [h('th', {}, '任务 / 截止')];
-    if (multi) head.push(h('th', {}, '门店'));
-    head.push(h('th', {}, '状态'), h('th', {}, '提交人'), h('th', {}, '提交时间'));
+    const head = [h('th', {}, '任务 / 截止'), h('th', {}, '状态'), h('th', {}, '提交人'), h('th', {}, '提交时间')];
     const trs = rows.map((it) => {
       const t = it.task;
       const cyc = t.cycle === 'daily' ? '每日' : t.cycle === 'weekly' ? '每周' : t.cycle === 'monthly' ? '每月' : '专项';
       const tds = [h('td', {}, [h('div', { style: { fontWeight: '700' } }, t.title || '（无标题）'),
         h('div', { class: 'fhint', style: { margin: 0 } }, cyc + ' · 截止 ' + mdhm(it.due))])];
-      if (multi) tds.push(h('td', {}, storeNameOf(it.sid)));
       tds.push(h('td', {}, tagNode(ST_LABEL[it.status] || it.status, statusTagCls(it.status))));
       tds.push(h('td', {}, it.rec ? (it.rec.byName || it.rec.by || '—') : '—'));
       tds.push(h('td', {}, it.rec ? mdhm(it.rec.doneAt) : '—'));
@@ -161,7 +154,6 @@ function pageStaffTasks() {
   function openStaffTask(it) {
     const t = it.task;
     const rec = it.rec;
-    const otherStore = it.sid !== me.id;
     const body = h('div');
     if (t.content) body.appendChild(h('div', { class: 'rec-full-t', text: String(t.content) }));
     if (Array.isArray(t.images) && t.images.length) {
@@ -178,13 +170,7 @@ function pageStaffTasks() {
       if (mv) body.appendChild(mv);
     }
     const footer = [];
-    if (otherStore) {
-      footer.push(h('div', { class: 'fhint', style: { marginRight: 'auto' }, text: '这条任务属于「' + storeNameOf(it.sid) + '」' }));
-      footer.push(h('button', {
-        class: 'btn btn-primary',
-        onclick: () => { Api.setStore(it.sid); location.reload(); },
-      }, '切到该店提交'));
-    } else if (canSubmit) {
+    if (canSubmit) {
       footer.push(h('button', {
         class: 'btn btn-primary',
         onclick: () => { inst.close(); openDoneModal(it, () => { paintTable(); }); },
