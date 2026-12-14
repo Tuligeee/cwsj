@@ -189,6 +189,27 @@ function pageStaffTasks() {
         class: 'btn btn-primary',
         onclick: () => { inst.close(); openDoneModal(it, () => { paintTable(); }); },
       }, rec ? '修改提交' : '提交完成'));
+      /* 2026-12-14：人员账号接手门店提交后，「撤销」跟着回来 —— 规则与门店端一致：
+         已被判定的提交不给撤销（否则点一下就抹掉警告），没提交的也没有可撤的。 */
+      if (rec && !openVerdict(rec)) {
+        footer.push(h('button', {
+          class: 'btn btn-ghost',
+          onclick: () => confirmDialog({
+            title: '撤销提交',
+            message: '撤销后本期回到「未完成」，会重新计入逾期/临期统计。确定继续？',
+            danger: true,
+            okText: '确定撤销',
+            onOk: async () => {
+              try {
+                await revokeDone(t.id, it.sid || me.id, it.key);
+                inst.close();
+                toast('已撤销提交');
+                paintTable();
+              } catch (e) { toast('撤销失败：' + e.message, 'err'); }
+            },
+          }),
+        }, '撤销'));
+      }
     }
     footer.push(h('button', { class: 'btn', onclick: () => inst.close() }, '关闭'));
     const inst = openModal({

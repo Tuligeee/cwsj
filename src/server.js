@@ -1526,13 +1526,25 @@ app.post('/api/record/submit', requireAuth, (req, res) => {
 
 /* 撤销完成 */
 app.post('/api/record/revoke', requireAuth, (req, res) => {
-  if (!req.actor.isStore) return res.status(403).json({ ok: false, msg: '只有门店账号可以撤销提交' });
+  /* 2026-12-14：门店切人员账号后撤销也要跟着门店身份走 —— 原来只认旧店号（isStore），
+     店长撤销被 403。人员账号在门店部门时 isStore=true，这条兜底覆盖管理组/技术主管。
+     判定过的记录仍然不许撤销，下面照旧拦。 */
+  const legacyStore = req.actor.type === 'store' && req.actor.isStore;
+  const staffInStore = req.actor.type === 'staff' && !req.actor.isHq
+    && !!req.actor.storeId && req.actor.storeId !== 'HQ';
+  if (!legacyStore && !staffInStore) return res.status(403).json({ ok: false, msg: '只有门店身份可以撤销提交' });
   const { taskId, periodKey } = req.body || {};
   if (!taskId || !periodKey) return res.status(400).json({ ok: false, msg: '缺少任务或周期标识' });
 
   const st = getState();
   if (!st) return res.status(500).json({ ok: false, msg: '数据未初始化' });
   const state = st.state;
+  /* 人员账号：只有「看得见这条任务」的人才能撤销（店员/技术员没资格，跟提交同一套判定） */
+  const _task = (state.tasks || []).find((t) => t.id === taskId);
+  if (_task && req.actor.type === 'staff' && !req.actor.isHq
+    && !canSeeTask(Object.assign({}, req.actor, { isStore: true }), _task)) {
+    return res.status(403).json({ ok: false, msg: '当前身份看不到这条任务，不能撤销' });
+  }
   /* 2026-11-14：已被判定的提交不允许撤销 —— 否则门店点一下撤销就能把警告/不合格抹掉 */
   const target = (state.records || []).find(
     (r) => r.taskId === taskId && r.storeId === req.actor.id && r.periodKey === String(periodKey)

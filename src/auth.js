@@ -110,11 +110,11 @@ function loadActor(uid, opt) {
     2026-11-30：这是"员工只能看工作台"在服务端的第一道闸，
     不挂在路由上、挂在 requireAuth 里，免得以后新增接口忘了挂。
     2026-12-11：门店旧账号停用后，提交改由人员账号做（档位在接口里再判一次）。 */
-/* 门店身份能写的接口白名单。2026-12-14 补 upload / inbox/read：
-   人员账号接手门店提交后，图片、视频上传和「标已读」被这道闸拦成 403，
-   门店侧看到的是「上传失败」，全店都传不了图。 */
+/* 门店身份能写的接口白名单。2026-12-14 补 upload / inbox/read / record/revoke：
+   人员账号接手门店提交后，图片、视频上传，「标已读」和「撤销提交」都被这道闸拦成 403。 */
 const STAFF_WRITE_ALLOW = new Set([
   '/api/change-password', '/api/record/submit', '/api/demands', '/api/timing',
+  '/api/record/revoke',
   '/api/upload', '/api/upload/video', '/api/upload/video/rotate', '/api/inbox/read',
 ]);
 
