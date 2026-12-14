@@ -28,13 +28,14 @@ function identityOf(actor) {
   return '';
 }
 
-/* 老任务没有 lookTiers 字段 → 按「升级前的可见范围」算：店长/管理组/技术主管/技术经理
-   （2026-12-14 之前，技术员和店员根本进不了任务页；不能让它们突然看到历史任务） */
-const LEGACY_TIERS = ['店长', '管理组', '技术主管', '技术经理'];
+/* 老任务没有 lookTiers 字段 → 对所有门店身份可见（2026-12-14 用户定：
+   先把历史任务对店员也打开；新建任务仍按勾选的可见身份过滤）。 */
+const LEGACY_TIERS = null;
 
-/* 身份可见：没填 lookTiers = 老口径；管理员 / 发布人 / 总部永远能看 */
+/* 身份可见：没填 lookTiers = 不做身份过滤；管理员 / 发布人 / 总部永远能看 */
 function lookOk(actor, t) {
   const tiers = (Array.isArray(t.lookTiers) && t.lookTiers.length) ? t.lookTiers : LEGACY_TIERS;
+  if (!tiers) return true;
   if (!actor) return false;
   if (actor.isAdmin) return true;
   if (actor.isHq || actor.type === 'hq') return true;

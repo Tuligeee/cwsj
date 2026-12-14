@@ -990,6 +990,18 @@ async function boot() {
       window.__BOOT_STATE = r.state;
       window.__BOOT_ME = r.me;
     } catch (e) {
+      /* 门店旧账号已停用（2026-12-14 切人员账号）：别显示成「连不上服务器」 */
+      if (e && (e.code === 'DISABLED' || /停用/.test(String(e.message || '')))) {
+        try { Api.setToken(''); } catch (_) {}
+        try {
+          document.documentElement.classList.remove('booting');
+          const bm = document.getElementById('boot-mask');
+          if (bm) bm.classList.remove('bm-on');
+        } catch (_) {}
+        renderLogin();
+        toast('门店旧账号已停用，请改用手机号登录', 'err');
+        return;
+      }
       if (e.code !== 'UNAUTHORIZED') toast('连不上服务器：' + e.message, 'err');
     }
   }
