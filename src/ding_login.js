@@ -142,13 +142,26 @@ async function codeToDingUserid(code) {
   return u.result.userid;
 }
 
-/* ---------- 本地：钉钉 userid → 平台账号 ---------- */
+/* ---------- 本地：钉钉 userid → 平台账号 ----------
+   2026-12-14：人员体系上线后，钉钉号写在 users.ding_userid，老的绑定留在 ding_map。
+   只查 ding_map 会让已切人员账号的人全部判「未绑定」（当天全员钉钉登录失败）。
+   三条路一起查：人员表 → 老绑定表 → 钉钉通讯录手机号（技术经理等两处都没绑的靠这条兜底）。
+   UNION 自动按 id 去重；ORDER BY 只认结果列。 */
 function candidatesOf(dingUserid) {
   return db.prepare(
     'SELECT u.id, u.type, u.name, u.account FROM users u '
+    + 'WHERE u.ding_userid = ? AND u.enabled = 1 '
+    + 'UNION '
+    + 'SELECT u.id, u.type, u.name, u.account FROM users u '
     + 'JOIN ding_map m ON m.user_id = u.id '
-    + 'WHERE m.ding_userid = ? AND u.enabled = 1 ORDER BY u.type DESC, u.id'
-  ).all(dingUserid);
+    + 'WHERE m.ding_userid = ? AND u.enabled = 1 '
+    + 'UNION '
+    + 'SELECT u.id, u.type, u.name, u.account FROM users u '
+    + 'JOIN ding_people p ON p.mobile = u.mobile '
+    + 'WHERE p.userid = ? AND p.active = 1 AND u.enabled = 1 '
+    + '  AND ifnull(u.mobile, \'\') <> \'\' '
+    + 'ORDER BY type DESC, id'
+  ).all(dingUserid, dingUserid, dingUserid);
 }
 
 function publicUser(row) {
