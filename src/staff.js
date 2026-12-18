@@ -144,11 +144,10 @@ function provision(opts) {
       const storeId = storeIds[0];
       const legacyRole = TIER_TO_LEGACY_ROLE[tier] || '员工';
       const rolesJson = JSON.stringify(roles);
-      /* 已挂总部的人同步时别把 HQ 抹掉（2026-12-14 修复） */
+      const existing = byDing.get(p.userid) || byMobile.get(mobile) || byAccount.get(mobile);
+      /* 已挂总部的人同步时别把 HQ 抹掉（2026-12-14 修复）；existing 先取再判（2026-12-16 修前置引用） */
       const keepHq = existing && existing.id && String(existing.id).indexOf('HQ') === 0;
       const deptsJson = JSON.stringify(keepHq ? ['HQ'].concat(storeIds) : storeIds);
-
-      const existing = byDing.get(p.userid) || byMobile.get(mobile) || byAccount.get(mobile);
       if (existing) {
         /* 已经有账号的人（总部账号 / 门店账号）不另建人员身份：
            手机号是账号的唯一键，同名会撞 UNIQUE。这类人本来就有一条登录路径。 */
