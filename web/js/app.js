@@ -195,7 +195,8 @@ function renderSideFoot() {
     h('div', { style: { color: 'var(--text-2)', fontWeight:'700', marginTop: '2px' } }, who)
   ]));
   /* 一人多店（区域技术等）：选当前以哪家店的身份干活，提交就记到那家店 */
-  if (me && Array.isArray(me.storeIds) && me.storeIds.length > 1) {
+  const depts = deptChoices();
+  if (depts.length) {
     const sel = h('select', {
       style: {
         marginTop: '8px', width: '100%', padding: '6px 8px', borderRadius: '8px',
@@ -203,19 +204,14 @@ function renderSideFoot() {
         color: 'var(--text, #1f2329)', font: 'inherit',
       },
     });
-    me.storeIds.forEach((id) => {
-      const st = (typeof getStore === 'function') ? getStore(id) : null;
-      const nm = (me.storeList || []).find((x) => x.id === id);
-      const o = h('option', { value: id, text: (st ? st.name : (nm ? nm.name : id)) });
-      if (id === me.storeId) o.selected = true;
+    depts.forEach((d) => {
+      const o = h('option', { value: d.id, text: d.name });
+      if (d.id === me.storeId) o.selected = true;
       sel.appendChild(o);
     });
-    sel.addEventListener('change', () => {
-      Api.setStore(sel.value);
-      location.reload();
-    });
+    sel.addEventListener('change', () => switchDept(sel.value));
     f.appendChild(h('div', {}, [
-      h('div', { style: { marginTop: '10px', color: 'var(--text-2)', fontSize: '12px' } }, '切换部门（' + me.storeIds.length + ' 个）'),
+      h('div', { style: { marginTop: '10px', color: 'var(--text-2)', fontSize: '12px' } }, '切换部门（' + depts.length + ' 个）'),
       sel,
     ]));
   }
@@ -244,6 +240,20 @@ function renderSideFoot() {
       ]));
     }).catch(() => {});
   }
+}
+/* 一人多部门：左侧栏（电脑）和账号菜单（手机）共用这一份部门列表与切换动作 */
+function deptChoices() {
+  if (!me || !Array.isArray(me.storeIds) || me.storeIds.length < 2) return [];
+  return me.storeIds.map((id) => {
+    const st = (typeof getStore === 'function') ? getStore(id) : null;
+    const nm = (me.storeList || []).find((x) => x.id === id);
+    return { id, name: (st ? st.name : (nm ? nm.name : id)) };
+  });
+}
+function switchDept(id) {
+  if (!me || !id || id === me.storeId) return;
+  Api.setStore(id);
+  location.reload();
 }
 function renderUserChip() {
   const chip = $('#user-chip');
@@ -952,6 +962,26 @@ function bindTopbar() {
         : (isStore() ? (me.account + '　' + me.city) : (me.account + '　' + me.dept)))
     ]));
 
+    /* 手机端左侧栏藏起来了：把「切换部门」放进账号菜单（多部门人员才有） */
+    if (window.innerWidth <= 900) {
+      const depts = deptChoices();
+      if (depts.length) {
+        menu.appendChild(h('div', { class: 'um-dept-head' }, '切换部门'));
+        menu.appendChild(h('div', { class: 'um-depts' }, depts.map((d) => h('button', {
+          type: 'button',
+          class: 'um-item um-dept' + (d.id === me.storeId ? ' on' : ''),
+          dataset: { dept: d.id },
+          'aria-current': d.id === me.storeId ? 'true' : null,
+          onclick: () => {
+            menu.classList.add('hidden');
+            switchDept(d.id);
+          }
+        }, [
+          h('span', { class: 'um-dept-name' }, d.name),
+          d.id === me.storeId ? h('span', { class: 'um-dept-ck', 'aria-hidden': 'true' }, '✓') : null
+        ]))));
+      }
+    }
 
     menu.appendChild(h('div', {
       class: 'um-item', onclick: () => {
