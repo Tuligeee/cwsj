@@ -10,6 +10,14 @@ function M2() {
   return window.innerWidth <= 900;
 }
 
+/* 与服务端 tasks_api.js 的 ownerOrAdmin 同口径：发布人/管理员/管委会；
+   隐私任务只允许发布人和管理员。 */
+function canManageTask(t) {
+  if (!t || !me) return false;
+  if (t.privacy) return !!(isAdmin() || t.creatorId === me.id);
+  return !!(isAdmin() || isCommittee() || t.creatorId === me.id);
+}
+
 /* 日期快捷 chips：[标签, 相对天数] → 一排按钮，点一下把日期填进去 */
 function dateChips(items, onPick) {
   const wrap = h('div', { class: 'dchips' });
@@ -25,7 +33,9 @@ function dateChips(items, onPick) {
 function pageHqDemands() {
   const wrap = h('div');
   /* 状态/分类多选（空 = 全部需求）；默认选中「待我评估」/「我负责处理」 */
-  const tabSet = new Set([isCommittee() ? 'review' : 'mine']);
+  const canReview = isCommittee();
+  const canAssign = canReview || isAdmin();
+  const tabSet = new Set([canReview ? 'review' : (canAssign ? 'assign' : 'mine')]);
   const statBox = h('div');
   const tabsBar = h('div', { class: 'tabs chip-tabs seg-track' });
   const mfBarBoxD = h('div');   /* 手机端药丸容器 */
@@ -44,10 +54,8 @@ function pageHqDemands() {
   };
   const TABS = () => {
     const arr = [];
-    if (isCommittee()) {
-      arr.push(['review', '待我评估', pool().filter(COND.review).length]);
-      arr.push(['assign', '待派发', pool().filter(COND.assign).length]);
-    }
+    if (canReview) arr.push(['review', '待我评估', pool().filter(COND.review).length]);
+    if (canAssign) arr.push(['assign', '待派发', pool().filter(COND.assign).length]);
     arr.push(['mine', '我负责处理', pool().filter(COND.mine).length]);
     arr.push(['done', '已完成', pool().filter(COND.done).length]);
     arr.push(['rejected', '已驳回', pool().filter(COND.rejected).length]);
@@ -70,11 +78,11 @@ function pageHqDemands() {
     const acts = [];
     // 卡片本身可点击查看详情，按钮必须阻止冒泡
     const stop = fn => e => { if (e) e.stopPropagation(); fn(); };
-    if (isCommittee() && d.status === 'pending') {
+    if (canReview && d.status === 'pending') {
       acts.push(h('button', { class: 'btn btn-sm btn-ok', onclick: stop(() => openReviewModal(d, 'pass', done)) }, '通过'));
       acts.push(h('button', { class: 'btn btn-sm', onclick: stop(() => openReviewModal(d, 'reject', done)) }, '驳回'));
     }
-    if (isCommittee() && d.status === 'approved') {
+    if (canAssign && d.status === 'approved') {
       acts.push(h('button', { class: 'btn btn-sm btn-primary', onclick: stop(() => openAssignModal(d, done)) }, '派发责任人'));
     }
     if (d.status === 'assigned' && d.assign && d.assign.toId === me.id) {
@@ -136,11 +144,19 @@ function pageHqDemands() {
       const acts = actionsFor(d);
       if (canArchiveDemand(d)) acts.push(h('button', {
         class: 'btn btn-sm', style: { opacity: '.8' },
-        onclick: (e) => { if (e) e.stopPropagation(); archiveDemandById(d.id, true); toast('已归档'); paint(); }
+        onclick: async (e) => {
+          if (e) e.stopPropagation();
+          try { await archiveDemandById(d.id, true); toast('已归档', 'ok'); paint(); }
+          catch (err) { toast('归档失败：' + err.message, 'err'); }
+        }
       }, '归档'));
-      if (me.admin && d.archivedAt) acts.push(h('button', {
+      if ((isAdmin() || isCommittee()) && d.archivedAt) acts.push(h('button', {
         class: 'btn btn-sm', style: { opacity: '.8' },
-        onclick: (e) => { if (e) e.stopPropagation(); archiveDemandById(d.id, false); toast('已取消归档'); paint(); }
+        onclick: async (e) => {
+          if (e) e.stopPropagation();
+          try { await archiveDemandById(d.id, false); toast('已取消归档', 'ok'); paint(); }
+          catch (err) { toast('取消失败：' + err.message, 'err'); }
+        }
       }, '取消归档'));
       if (acts.length) {
         const bar = h('div', { class: 'tc-foot', style: { borderTop: '1px dashed var(--line)' } }, [
@@ -241,11 +257,13 @@ function openReviewModal(d, preset, onDone) {
     footer: [
       h('button', { class: 'btn', onclick: () => inst.close() }, '取消'),
       h('button', {
-        class: 'btn ' + (result === 'pass' ? 'btn-ok' : 'btn-danger'), onclick: () => {
+        class: 'btn ' + (result === 'pass' ? 'btn-ok' : 'btn-danger'), onclick: async () => {
           if (!comment.value.trim()) { toast('请填写评估意见', 'err'); return; }
-          reviewDemand(d.id, result, comment.value.trim());
-          inst.close(); toast(result === 'pass' ? '已通过，请继续派发责任人' : '已驳回', 'ok');
-          onDone && onDone();
+          try {
+            await reviewDemand(d.id, result, comment.value.trim());
+            inst.close(); toast(result === 'pass' ? '已通过，请继续派发责任人' : '已驳回', 'ok');
+            onDone && onDone();
+          } catch (err) { toast('评估失败：' + (err && err.message ? err.message : '请重试'), 'err'); }
         }
       }, result === 'pass' ? '确认通过' : '确认驳回')
     ]
@@ -285,10 +303,12 @@ function openAssignModal(d, onDone) {
     footer: [
       h('button', { class: 'btn', onclick: () => inst.close() }, '取消'),
       h('button', {
-        class: 'btn btn-primary', onclick: () => {
+        class: 'btn btn-primary', onclick: async () => {
           if (!expect.value) { toast('请选择期望完成时间', 'err'); return; }
-          assignDemand(d.id, sel.value, expect.value, note.value.trim());
-          inst.close(); toast('已派发给 ' + (getHq(sel.value) || {}).name, 'ok'); onDone && onDone();
+          try {
+            await assignDemand(d.id, sel.value, expect.value, note.value.trim());
+            inst.close(); toast('已派发给 ' + (getHq(sel.value) || {}).name, 'ok'); onDone && onDone();
+          } catch (err) { toast('派发失败：' + (err && err.message ? err.message : '请重试'), 'err'); }
         }
       }, '确认派发')
     ]
@@ -313,10 +333,12 @@ function openHandleModal(d, onDone) {
     footer: [
       h('button', { class: 'btn', onclick: () => inst.close() }, '取消'),
       h('button', {
-        class: 'btn btn-ok', onclick: () => {
+        class: 'btn btn-ok', onclick: async () => {
           if (!text.value.trim()) { toast('请填写处理说明', 'err'); return; }
-          completeDemand(d.id, text.value.trim(), images.slice(), links.filter(l => l.url));
-          inst.close(); toast('已提交，等待门店确认', 'ok'); onDone && onDone();
+          try {
+            await completeDemand(d.id, text.value.trim(), images.slice(), links.filter(l => l.url));
+            inst.close(); toast('已提交，等待门店确认', 'ok'); onDone && onDone();
+          } catch (err) { toast('提交失败：' + (err && err.message ? err.message : '请重试'), 'err'); }
         }
       }, '提交完成')
     ]
@@ -692,16 +714,25 @@ function taskAdminCard(t, refresh) {
       const items = [
         ['进度明细', () => openDetail()],
         ['督办看板', () => openTaskBoardFor(t)],
-        (t.creatorId === me.id || isCommittee()) ? ['编辑', () => openTaskForm(t, refresh)] : null,
-        t.status === 'active'
+        canManageTask(t) ? ['编辑', () => openTaskForm(t, refresh)] : null,
+        canManageTask(t) ? (t.status === 'active'
           ? ['停止任务', () => confirmDialog({
             title: '停止任务', message: '停止后该任务不再生成新的周期实例，已产生的完成记录会保留。', okText: '停止任务',
-            onOk: () => { stopTask(t.id); toast('任务已停止'); refresh(); }
+            onOk: async () => {
+              try { await stopTask(t.id); toast('任务已停止', 'ok'); refresh(); }
+              catch (err) { toast('停止失败：' + err.message, 'err'); }
+            }
           })]
-          : ['恢复运行', () => { resumeTask(t.id); toast('任务已恢复运行', 'ok'); refresh(); }],
-        t.creatorId === me.id ? ['删除任务', () => confirmDialog({
+          : ['恢复运行', async () => {
+            try { await resumeTask(t.id); toast('任务已恢复运行', 'ok'); refresh(); }
+            catch (err) { toast('恢复失败：' + err.message, 'err'); }
+          }]) : null,
+        canManageTask(t) ? ['删除任务', () => confirmDialog({
           title: '删除任务', message: '删除后任务及其全部完成记录将不可恢复，确定继续？', danger: true, okText: '删除',
-          onOk: () => { removeTask(t.id); toast('任务已删除'); refresh(); }
+          onOk: async () => {
+            try { await removeTask(t.id); toast('任务已删除', 'ok'); refresh(); }
+            catch (err) { toast('删除失败：' + err.message, 'err'); }
+          }
         }), 'danger'] : null
       ].filter(Boolean);
       const r = ev.currentTarget.getBoundingClientRect();
@@ -896,7 +927,7 @@ function openTaskForm(task, onDone, opts) {
     clear(peopleBox);
     peopleBox.style.display = privacy ? '' : 'none';
     if (!privacy) return;
-    const hqs = (state.hq || []).filter(p => p.enabled !== false && p.id !== me.id);
+    const hqs = (state.hqUsers || []).filter(p => p.enabled !== false && p.id !== me.id);
     if (!hqs.length) { peopleBox.appendChild(h('div', { class: 'fhint', text: '没有可选的人' })); return; }
 
     const countEl = h('span', { class: 'vp-n', text: String(visibleSet.size) });
@@ -985,6 +1016,7 @@ function openTaskForm(task, onDone, opts) {
   ]);
   paintCycle(); paintDynamic();
 
+  let saving = false;
   const inst = openModal({
     title: isEdit ? '编辑任务' : '新建任务',
     sub: isEdit ? task.title : '下发任务到指定门店，可设置循环周期与提醒规则',
@@ -993,7 +1025,8 @@ function openTaskForm(task, onDone, opts) {
     footer: [
       h('button', { class: 'btn', onclick: () => inst.close() }, '取消'),
       h('button', {
-        class: 'btn btn-primary', onclick: () => {
+        class: 'btn btn-primary', onclick: async () => {
+          if (saving) return;
           const title = ref.title.value.trim();
           const content = ref.content.value.trim();
           if (!title) { toast('请填写任务标题', 'err'); return; }
@@ -1038,21 +1071,27 @@ function openTaskForm(task, onDone, opts) {
               monthDay: Number(ref.monthDay.value),
               weekday: Number(ref.weekday.value)
             }),
-            stopDate: (cycle !== 'once' && ref.stopDate.value) ? ref.stopDate.value : null,
-            dept: me.dept
+            stopDate: (cycle !== 'once' && ref.stopDate.value) ? ref.stopDate.value : null
           };
-          if (isEdit) {
-            Object.assign(task, payload);
-            saveState();
-            toast('任务已更新', 'ok');
-          } else {
-            const nt = createTask(payload);
-            const shifted = nt && nt.startDate && nt.startDate > ymd(new Date());
-            toast('任务已下发到 ' + storeIds.length + ' 家门店' +
-              (shifted ? '（今天这点已过，首期从 ' + nt.startDate + ' 开始）' : ''), 'ok');
+          saving = true;
+          try {
+            if (isEdit) {
+              /* 编辑走单条 PATCH：不把 dept 交给客户端覆盖，也不会带旧快照覆盖别条任务 */
+              await patchTaskRemote(task.id, payload);
+              toast('任务已更新', 'ok');
+            } else {
+              const nt = await createTask(payload);
+              const shifted = nt && nt.startDate && nt.startDate > ymd(new Date());
+              toast('任务已下发到 ' + storeIds.length + ' 家门店' +
+                (shifted ? '（今天这点已过，首期从 ' + nt.startDate + ' 开始）' : ''), 'ok');
+            }
+            inst.close();
+            onDone && onDone();
+          } catch (err) {
+            toast((isEdit ? '保存失败：' : '下发失败：') + (err && err.message ? err.message : '请重试'), 'err');
+          } finally {
+            saving = false;
           }
-          inst.close();
-          onDone && onDone();
         }
       }, isEdit ? '保存修改' : '确认下发')
     ]
@@ -2218,7 +2257,7 @@ function pageAdmin() {
     /* 部门分组（与通讯录同一套结构）：总部按部门，门店单独一组 */
     function deptOf(row) {
       if (row.type === 'store') return '门店';
-      const h = (state.hq || []).find(x => x.id === row.userId);
+      const h = getHq(row.userId);
       return (h && h.dept) || '总部';
     }
     function render() {
@@ -2635,84 +2674,6 @@ function pageAdmin() {
     });
   }
 
-  /* ---------- 部门与账号 ---------- */
-  function paintAccountTab() {
-    /* 部门管理 */
-    const deptBar = h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '6px' } });
-    state.departments.forEach(d => {
-      const n = state.hq.filter(u => u.dept === d).length;
-      deptBar.appendChild(h('span', { class: 'row', style: { gap: '4px', alignItems: 'center', margin: '0' } }, [
-        tagNode(d + ' · ' + n + ' 人', 'tag-line'),
-        h('button', {
-          class: 'btn btn-xs', title: '删除部门', onclick: () => {
-            if (n) { toast('该部门下还有 ' + n + ' 名人员，请先转移', 'err'); return; }
-            confirmDialog({
-              title: '删除部门', message: '确定删除「' + d + '」？', danger: true, okText: '删除',
-              onOk: () => { removeDepartment(d); toast('部门已删除'); paint(); }
-            });
-          }
-        }, '×')
-      ]));
-    });
-    deptBar.appendChild(h('button', {
-      class: 'btn btn-sm', onclick: () => {
-        const name = inputNode({ placeholder: '部门名称，例如：品牌部' });
-        const inst = openModal({
-          title: '新增部门', narrow: true,
-          body: fgroup('部门名称', name, null, true),
-          footer: [
-            h('button', { class: 'btn', onclick: () => inst.close() }, '取消'),
-            h('button', { class: 'btn btn-primary', onclick: () => { const v = name.value.trim(); if (!v) { toast('请填写部门名称', 'err'); return; } if (state.departments.includes(v)) { toast('部门已存在', 'err'); return; } addDepartment(v); inst.close(); toast('部门已创建', 'ok'); paint(); } }, '创建')
-          ]
-        });
-      }
-    }, '+ 新增部门'));
-    body.appendChild(h('div', { class: 'sub-group' }, [h('h4', {}, '管理公司部门'), deptBar]));
-
-    /* 账号表 */
-    const permTags = u => h('div', { class: 'row', style: { gap: '4px' } }, [
-      u.committee ? tagNode('管委会', 'tag-blue') : null,
-      u.admin ? tagNode('管理员', 'tag-purple') : null,
-      !u.committee && !u.admin ? tagNode('普通', 'tag-gray') : null
-    ]);
-    const rows = state.hq.map(u => h('tr', { style: u.enabled === false ? { opacity: '.5' } : null }, [
-      h('td', {}, [h('div', { style: { fontWeight:'700' } }, u.name), h('div', { class: 'fhint', style: { margin: 0 } }, u.id)]),
-      h('td', {}, u.account),
-      h('td', {}, tagNode(u.dept, 'tag-line')),
-      h('td', {}, u.title),
-      h('td', {}, permTags(u)),
-      h('td', {}, u.enabled === false ? tagNode('已停用', 'tag-red') : tagNode('正常', 'tag-green')),
-      h('td', { class: 'op-cell' }, rowActions(
-        h('button', { class: 'btn btn-xs', onclick: () => openHqUserEditor(u, paint) }, '编辑 / 权限'),
-        [
-          ['重置密码', () => openResetPwd(u, paint)],
-          [u.enabled === false ? '启用账号' : '停用账号', () => confirmDialog({
-            title: (u.enabled === false ? '启用' : '停用') + '账号', okText: u.enabled === false ? '启用' : '停用', danger: u.enabled !== false,
-            message: (u.enabled === false ? '启用后「' : '停用后「') + u.account + ' ' + u.name + '」' + (u.enabled === false ? '可重新登录。' : '将无法登录系统。'),
-            onOk: async () => { await updateHqUser(u.id, { enabled: u.enabled === false }); toast('已' + (u.enabled === false ? '启用' : '停用')); paint(); }
-          })],
-          ['删除账号', () => confirmDialog({
-            title: '删除账号', message: '将删除「' + u.name + '」的登录账号（通讯录联系人保留），确定继续？', danger: true, okText: '确认删除',
-            onOk: async () => { await removeHqUser(u.id); toast('账号已删除'); paint(); }
-          }), 'danger']
-      ]))
-    ]));
-    const tbl = h('table', { class: 'tbl' }, [
-      h('thead', {}, h('tr', {}, [
-        h('th', {}, '姓名'), h('th', {}, '账号'), h('th', {}, '部门'), h('th', {}, '职务'), h('th', {}, '权限'), h('th', {}, '状态'), h('th', {}, '操作')
-      ])),
-      h('tbody', {}, rows)
-    ]);
-    body.appendChild(h('div', { class: 'sub-group' }, [
-      h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center' } }, [
-        h('h4', { style: { margin: 0 } }, '管理公司人员账号（' + state.hq.length + '）'),
-        h('button', { class: 'btn btn-sm btn-primary', onclick: () => openHqUserEditor(null, paint) }, '+ 新增人员账号')
-      ]),
-      h('div', { class: 'tbl-wrap mt10' }, tbl),
-      h('div', { class: 'fhint mt10', text: '权限说明：「管委会」可评估门店需求并派发责任人；「管理员」可进入管理员后台维护门店、分区、部门、账号与权限。' })
-    ]));
-  }
-
   /* ---------- 人员（手机号即账号） ----------
      2026-11-30：门店侧的人由钉钉同步自动建号，这里只做两件事：
      看名单、改角色/开关。角色一改立即生效（服务端每次请求回库读角色）。 */
@@ -2890,14 +2851,24 @@ function pageAdmin() {
     adminI.checked = !!src.admin;
     const commitI = h('input', { type: 'checkbox' });
     commitI.checked = !!src.committee;
+    const noNotifyI = h('input', { type: 'checkbox' });
+    noNotifyI.checked = !!src.noNotify;
     const picked = new Set((src.depts || []).slice());
+    const hqDeptOpts = (Array.isArray(opts.hqDepts) && opts.hqDepts.length
+      ? opts.hqDepts
+      : ['总部'].concat(state.departments || [])).filter((d, i, a) => d && a.indexOf(d) === i);
+    if (src.hqDept && hqDeptOpts.indexOf(src.hqDept) < 0) hqDeptOpts.push(src.hqDept);
+    const hqDeptSel = selectNode(hqDeptOpts.map((d) => ({ v: d, t: d })), src.hqDept || '总部');
+    const hqDeptField = fgroup('总部部门', hqDeptSel, null, false);
     const deptBox = h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px 16px', maxHeight: '200px', overflow: 'auto', padding: '4px 0' } });
+    function syncHqDept() { hqDeptField.style.display = picked.has('HQ') ? '' : 'none'; }
     (opts.depts || []).forEach((d) => {
       const cb = h('input', { type: 'checkbox' });
       cb.checked = picked.has(d.id);
-      cb.addEventListener('change', () => { if (cb.checked) picked.add(d.id); else picked.delete(d.id); });
+      cb.addEventListener('change', () => { if (cb.checked) picked.add(d.id); else picked.delete(d.id); syncHqDept(); });
       deptBox.appendChild(h('label', { style: { display: 'flex', alignItems: 'center', gap: '5px', fontWeight: '400' } }, [cb, d.name]));
     });
+    syncHqDept();
 
     const inst = openModal({
       title: isNew ? '新增人员' : '编辑人员',
@@ -2912,7 +2883,12 @@ function pageAdmin() {
         h('div', { class: 'fgroup' }, [
           h('label', {}, ['总部身份（只有挂「总部」部门时生效）']),
           h('label', { class: 'switch' }, [adminI, h('span', { text: '管理员（可进管理员后台、维护人员与部门）' })]),
-          h('label', { class: 'switch', style: { marginTop: '6px' } }, [commitI, h('span', { text: '管委会（可评估提需、派发）' })])
+          h('label', { class: 'switch', style: { marginTop: '6px' } }, [commitI, h('span', { text: '管委会（可评估提需、派发）' })]),
+          hqDeptField
+        ]),
+        h('div', { class: 'fgroup' }, [
+          h('label', {}, ['钉钉提醒']),
+          h('label', { class: 'switch' }, [noNotifyI, h('span', { text: '不接收钉钉提醒（站内消息照常，仍可钉钉登录）' })])
         ]),
         h('div', { class: 'fgroup' }, [
           h('label', {}, ['部门（可多选，第一个门店为主归属）']),
@@ -2951,8 +2927,9 @@ function pageAdmin() {
             const payload = {
               name: nameI.value.trim(), mobile: mobileI.value.trim(), position: posI.value.trim(),
               depts: Array.from(picked), tier: tierSel.value, enabled: onI.checked ? 1 : 0,
-              admin: adminI.checked, committee: commitI.checked,
+              admin: adminI.checked, committee: commitI.checked, noNotify: noNotifyI.checked,
             };
+            if (picked.has('HQ')) payload.hqDept = hqDeptSel.value;
             if (!payload.name) { toast('请填姓名', 'err'); return; }
             if (!/^1\d{10}$/.test(payload.mobile)) { toast('手机号要 11 位', 'err'); return; }
             if (!payload.depts.length) { toast('至少选一个部门', 'err'); return; }
@@ -2974,7 +2951,7 @@ function pageAdmin() {
     const f = { dept: '', position: '', enabled: false, q: '' };
     const info = h('span', { class: 'stf-cnt' }, '加载中…');
     const tblBox = h('div', { class: 'tbl-wrap mt10' });
-    let OPT = { depts: [{ id: 'HQ', name: '总部' }], tiers: PERSON_TIERS };
+    let OPT = { depts: [{ id: 'HQ', name: '总部' }], tiers: PERSON_TIERS, hqDepts: ['总部'].concat(state.departments || []) };
     /* 部门名优先用门店表兜底：选项还没加载完也不会显示成 ST01 */
     const storeNameOf = {};
     (state.stores || []).forEach((s) => { storeNameOf[s.id] = s.name; });
@@ -3072,9 +3049,11 @@ function pageAdmin() {
               message: (u.enabled ? '停用后「' + u.name + '」的手机号将无法登录。' : '启用后「' + u.name + '」可用手机号登录。'),
               danger: !!u.enabled, okText: u.enabled ? '停用' : '启用',
               onOk: async () => {
-                await Api.adminPeoplePatch(u.id, { enabled: u.enabled ? 0 : 1 });
-                toast('已' + (u.enabled ? '停用' : '启用'));
-                load();
+                try {
+                  await Api.adminPeoplePatch(u.id, { enabled: u.enabled ? 0 : 1 });
+                  toast('已' + (u.enabled ? '停用' : '启用'));
+                  load();
+                } catch (err) { toast((u.enabled ? '停用' : '启用') + '失败：' + (err && err.message ? err.message : '请重试'), 'err'); }
               },
             })
           }, u.enabled ? '停用' : '启用')
@@ -3098,75 +3077,6 @@ function pageAdmin() {
     load();
   }
 
-  function openHqUserEditor(u, onDone) {
-    const isNew = !u;
-    u = u || { name: '', dept: state.departments[0], title: '', account: '', committee: false, admin: false, phone: '' };
-    const ref = {
-      name: inputNode({ value: u.name, placeholder: '姓名' }),
-      title: inputNode({ value: u.title || '', placeholder: '职务，例如：运营专员' }),
-      account: inputNode({ value: u.account || '', placeholder: '手机号或英文账号' }),
-      pwd: inputNode({ value: '', placeholder: isNew ? '留空则用初始密码' : '留空则不修改' }),
-      phone: inputNode({ value: u.phone || '' })
-    };
-    const deptSel = selectNode(state.departments.map(d => ({ v: d, t: d })), u.dept);
-    let committee = !!u.committee, admin = !!u.admin, noNotify = !!u.noNotify;
-    const permBox = h('div');
-    function paintPerm() {
-      clear(permBox);
-      permBox.appendChild(h('label', { class: 'switch' }, [
-        (() => { const i = h('input', { type: 'checkbox' }); i.checked = committee; i.addEventListener('change', () => { committee = i.checked; paintPerm(); }); return i; })(),
-        h('span', { text: '管委会成员（可评估门店需求、派发责任人）' })
-      ]));
-      permBox.appendChild(h('label', { class: 'switch', style: { marginTop: '8px' } }, [
-        (() => { const i = h('input', { type: 'checkbox' }); i.checked = admin; i.addEventListener('change', () => { admin = i.checked; paintPerm(); }); return i; })(),
-        h('span', { text: '管理员（可进管理员后台管理门店 / 分区 / 部门 / 账号，并维护通讯录）' })
-      ]));
-      permBox.appendChild(h('label', { class: 'switch', style: { marginTop: '8px' } }, [
-        (() => { const i = h('input', { type: 'checkbox' }); i.checked = noNotify; i.addEventListener('change', () => { noNotify = i.checked; paintPerm(); }); return i; })(),
-        h('span', { text: '不接收钉钉提醒（站内消息照常，仍可钉钉登录）' })
-      ]));
-    }
-    paintPerm();
-    const inst = openModal({
-      title: isNew ? '新增人员账号' : '编辑人员账号与权限',
-      body: h('div', {}, [
-        h('div', { class: 'fgrid c2' }, [
-          fgroup('姓名', ref.name, null, true),
-          fgroup('部门', deptSel, null, true),
-          fgroup('职务', ref.title),
-          fgroup('联系电话', ref.phone),
-          fgroup('登录账号', ref.account, null, true),
-          fgroup('登录密码', ref.pwd, null, true)
-        ]),
-        h('div', { class: 'fgroup' }, [h('label', {}, ['权限分配']), permBox,
-          h('div', { class: 'fhint', style: { marginTop: '6px' }, text: '两个都不勾 = 普通（只能提需求、看分配给自己的任务）。管理员已含通讯录维护权。' })])
-      ]),
-      footer: [
-        h('button', { class: 'btn', onclick: () => inst.close() }, '取消'),
-        h('button', {
-          class: 'btn btn-primary', onclick: async () => {
-            if (!ref.name.value.trim()) { toast('请填写姓名', 'err'); return; }
-            const account = ref.account.value.trim();
-            if (!account) { toast('请填写登录账号', 'err'); return; }
-            const lower = account.toLowerCase();
-            const dup = state.hq.find(x => (x.account || '').toLowerCase() === lower && x.id !== u.id)
-              || state.stores.find(x => (x.account || x.code || '').toLowerCase() === lower);
-            if (dup) { toast('账号 ' + account + ' 已被使用', 'err'); return; }
-            const patch = {
-              name: ref.name.value.trim(), dept: deptSel.value, title: ref.title.value.trim(), phone: ref.phone.value.trim(),
-              account, pwd: ref.pwd.value.trim(),
-              committee: committee, admin: admin, noNotify: noNotify
-            };
-            try {
-              if (isNew) { await addHqUser(Object.assign({ duty: '' }, patch)); toast('账号已创建：' + account, 'ok'); }
-              else { await updateHqUser(u.id, patch); toast('已保存', 'ok'); }
-              inst.close(); onDone && onDone();
-            } catch (err) { toast(err.message, 'err'); }
-          }
-        }, isNew ? '创建账号' : '保存修改')
-      ]
-    });
-  }
 
   paint();
   wrap.appendChild(tabsBar); wrap.appendChild(body);

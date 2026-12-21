@@ -374,6 +374,16 @@ function getQr(t) {
    扫码后打开这一页 → 标记「已扫描」→ 直接跳到钉钉授权页（走的是验证过的 OAuth 通道）
    授权回来落在 /api/auth/ding/callback（state=qr:<token>）→ 回写会话 → 桌面端轮询到就登录。
    不用 JSAPI 免登：这台应用调 topapi/user/getuserinfo 报「远程服务不存在」。 */
+/* 内联 <script> 里的字符串必须防止 </script> 提前闭合；JSON.stringify 不转义 < > & */
+function jsonForInline(v) {
+  return JSON.stringify(v)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
 function scanPage(token, opt) {
   const o = opt || {};
   return `<!doctype html>
@@ -395,9 +405,9 @@ function scanPage(token, opt) {
 </div>
 <script>
 (function () {
-  var t = ${JSON.stringify(token)};
+  var t = ${jsonForInline(token)};
   var done = ${o.done ? 'true' : 'false'};
-  var err = ${JSON.stringify(o.err || '')};
+  var err = ${jsonForInline(o.err || '')};
   var $t = document.getElementById('title'), $s = document.getElementById('sub'), $k = document.getElementById('tick');
   if (err) { $k.textContent = '!'; $k.className = 'tick bad'; $t.textContent = '登录失败'; $s.textContent = err; return; }
   if (done) { $k.textContent = '✓'; $t.textContent = '已确认'; $s.textContent = '请在电脑上继续'; return; }

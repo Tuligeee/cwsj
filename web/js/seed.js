@@ -73,11 +73,12 @@ function buildSeed() {
     enabled: true, account: s.code, pwd: HQ_PWD, type: 'store'
   }));
 
-  const hq = HQ_SEED.map(u => ({
+  const hqUsers = HQ_SEED.map(u => ({
     id: u.id, account: u.account, name: u.name, dept: u.dept, title: u.title,
     committee: !!u.committee, admin: !!u.admin, enabled: true,
     phone: u.phone, wechat: u.wechat, email: u.email,
-    duty: u.duty, pwd: HQ_PWD, type: 'hq'
+    duty: u.duty, pwd: HQ_PWD, type: 'staff', isHq: true, depts: ['HQ'],
+    noNotify: false, dingUserId: ''
   }));
 
   /* ---- 任务 ---- */
@@ -365,7 +366,7 @@ function buildSeed() {
   ];
 
   /* ---- 通讯录 ---- */
-  const contacts = hq.map(u => ({
+  const contacts = hqUsers.map(u => ({
     id: 'C' + u.id, name: u.name, dept: u.dept, title: u.title, duty: u.duty,
     phone: u.phone, wechat: u.wechat, email: u.email
   }));
@@ -391,7 +392,7 @@ function buildSeed() {
       passLine: 60            // 合格线
     },
     stores: stores,
-    hq: hq,
+    hqUsers: hqUsers,
     tasks: tasks,
     records: records,
     demands: demands,

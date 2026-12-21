@@ -6,6 +6,7 @@
 const S = require('./db.js');
 const split = require('./split.js');
 const changelog = require('./changelog.js');
+const hqRoster = require('./hq_roster.js');
 
 const STATUS = {
   pending: '待评估', approved: '已通过 · 待派发', assigned: '处理中',
@@ -41,27 +42,83 @@ function pushLog(d, actorName, action, note) {
 
 function register(app, requireAuth, log) {
 
-  /* 新建 / 门店修改后重新提交 */
+  /* 新建 / 门店修改后重新提交
+     客户端只负责提交可编辑字段；状态机字段（status/review/assign/complete/confirm）
+     和 logs 一律由服务端生成，避免门店伪造状态或覆盖别店需求。 */
   app.post('/api/demands', requireAuth, (req, res) => {
     const body = req.body || {};
-    const d = body.demand;
-    if (!d || !d.id) return res.status(400).json({ ok: false, msg: '缺少需求 id' });
+    const d = body.demand || {};
+    const id = String(d.id || '');
+    if (!id) return res.status(400).json({ ok: false, msg: '缺少需求 id' });
     /* 需求只能由门店提报，且只能提本店（2026-11-01 单测发现总部可代提） */
     if (!req.actor.isStore) {
       return res.status(403).json({ ok: false, msg: '需求只能由门店提报' });
     }
-    if (d.storeId !== req.actor.id) {
+    if (String(d.storeId || '') !== String(req.actor.id || '')) {
       return res.status(403).json({ ok: false, msg: '门店只能提交本店的需求' });
     }
-    const r = withRetry((state) => {
+    const r = withRetry((state, actorId) => {
       state.demands = state.demands || [];
-      const i = state.demands.findIndex(x => x.id === d.id);
-      if (i >= 0) Object.assign(state.demands[i], d);
-      else state.demands.unshift(d);
-      return { result: d };
+      const store = (state.stores || []).find((s) => s && s.id === actorId) || null;
+      const storeName = store ? store.name : (req.actor.storeName || req.actor.name || '');
+      const title = String(d.title || '').trim();
+      const desc = String(d.desc || '').trim();
+      if (!title) return { fail: '请填写需求标题', status: 400 };
+      if (!desc) return { fail: '请填写需求描述', status: 400 };
+      const base = {
+        title: title,
+        desc: desc,
+        targetDept: String(d.targetDept || '').trim(),
+        images: Array.isArray(d.images) ? d.images.slice() : [],
+        links: Array.isArray(d.links) ? d.links.slice() : [],
+      };
+      const i = state.demands.findIndex((x) => x && x.id === id);
+      const now = new Date().toISOString();
+      if (i >= 0) {
+        const old = state.demands[i];
+        if (old.storeId !== actorId) {
+          return { fail: '无权修改该需求', status: 403 };
+        }
+        if (old.deletedAt) return { fail: '已删除的需求不能重新提交', status: 400 };
+        if (old.status !== 'pending' && old.status !== 'rejected') {
+          return { fail: '只有待评估或已驳回的需求可以修改', status: 400 };
+        }
+        const wasRejected = old.status === 'rejected';
+        Object.assign(old, base, {
+          status: 'pending',
+          review: null,
+          assign: null,
+          complete: null,
+          confirm: null,
+          archivedAt: null,
+          archivedBy: null,
+          updatedAt: now,
+        });
+        pushLog(old, req.actor.name + '（' + storeName + '）',
+          wasRejected ? '修改后重新提交' : '修改需求', '等待管委会重新评估');
+        return { result: old };
+      }
+      /* 新建：id 若属于别店会在上面 i>=0 分支被拦；这里只接受正常新 id */
+      const created = Object.assign({}, base, {
+        id,
+        code: (typeof d.code === 'string' && d.code.trim()) ? d.code.trim().slice(0, 64) : ('XQ' + id).slice(0, 64),
+        storeId: actorId,
+        storeName,
+        createdAt: now,
+        status: 'pending',
+        review: null,
+        assign: null,
+        complete: null,
+        confirm: null,
+        archivedAt: null,
+        logs: [],
+      });
+      pushLog(created, req.actor.name + '（' + storeName + '）', '提交需求', '');
+      state.demands.unshift(created);
+      return { result: created };
     }, req.actor.id);
     if (!r.ok) return res.status(r.status || 400).json({ ok: false, msg: r.msg });
-    log(req.actor.id, 'demand.upsert', d.code || d.id);
+    log(req.actor.id, 'demand.upsert', (r.result && r.result.code) || id);
     res.json({ ok: true, version: r.version, demand: r.result });
   });
 
@@ -95,7 +152,7 @@ function register(app, requireAuth, log) {
     if (!actor.isCommittee && !actor.isAdmin) return { fail: '只有管委会可以派发', status: 403 };
     if (d.status !== 'approved') return { fail: '只有已通过的需求可以派发', status: 400 };
     if (!body.toId) return { fail: '必须指定责任人', status: 400 };
-    const u = (state.hq || []).find(x => x.id === body.toId) || null;
+    const u = hqRoster.findHqUser(body.toId);
     d.assign = {
       toId: body.toId, toName: u ? u.name : '—', dept: u ? u.dept : '—',
       at: new Date().toISOString(), expectDate: body.expectDate || '', note: body.note || '',

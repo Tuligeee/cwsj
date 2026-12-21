@@ -34,7 +34,7 @@ t('隐私任务：无关总部不可见', () => ok(canSeeTask(PLAIN, priv) === f
 t('隐私任务：被派门店可见（要交活）', () => ok(canSeeTask(STORE_IN, priv)));
 t('隐私任务：未派门店不可见', () => ok(canSeeTask(STORE_OUT, priv) === false));
 t('隐私任务无 visibleTo 字段不崩', () => ok(canSeeTask(PLAIN, { privacy: true, creatorId: 'X' }) === false));
-t('空任务/空角色不崩', () => ok(canSeeTask(PLAIN, null) === true && canSeeTask(null, priv) === false));
+t('空任务/空角色按不可见处理不崩', () => ok(canSeeTask(PLAIN, null) === false && canSeeTask(null, priv) === false));
 
 /* ---------- redactTask ---------- */
 const stub = redactTask(priv);

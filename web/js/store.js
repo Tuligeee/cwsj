@@ -31,21 +31,30 @@ function loadState() {
     if (s.enabled === undefined) { s.enabled = true; dirty = true; }
     if (!s.account) { s.account = s.code; dirty = true; }
   });
-  /* 管理公司账号：admin 默认值必须取「种子里的管理员名单」而不是 false，
-     否则老数据（那时还没有 admin 字段）会永久失去「管理员后台」入口 */
-  const seedAdmins = (typeof HQ_SEED !== 'undefined' ? HQ_SEED : []).filter(u => u.admin).map(u => u.id);
-  state.hq.forEach(u => {
-    if (u.admin === undefined) { u.admin = seedAdmins.indexOf(u.id) >= 0; dirty = true; }
-    if (u.enabled === undefined) { u.enabled = true; dirty = true; }
-  });
-  /* 兜底自愈：一个管理员都没有时，提升首位管委会成员，避免系统彻底失去管理入口 */
-  if (state.hq.length && !state.hq.some(u => u.admin)) {
-    (state.hq.find(u => u.committee) || state.hq[0]).admin = true;
+  /* 2026-12-21 Plan02：总部名单只从 users 派生，前端只收 hqUsers。
+     旧本地缓存若只有 hq，在内存里转成 hqUsers；不再写回 hq。 */
+  if (!Array.isArray(state.hqUsers)) {
+    const legacy = Array.isArray(state.hq) ? state.hq : [];
+    state.hqUsers = legacy.map((u) => Object.assign({}, u, {
+      enabled: u.enabled !== false,
+      dept: u.dept || '总部',
+      noNotify: u.noNotify === true,
+      type: 'staff',
+      isHq: true,
+      depts: Array.isArray(u.depts) ? u.depts : ['HQ'],
+    }));
     dirty = true;
   }
+  if (state.hq !== undefined) { delete state.hq; dirty = true; }
+  state.hqUsers.forEach(u => {
+    if (u.enabled === undefined) { u.enabled = true; dirty = true; }
+    if (!u.dept) { u.dept = '总部'; dirty = true; }
+  });
   if (!state.assessCfg) { state.assessCfg = Object.assign({}, ASSESS_DEFAULT); dirty = true; }
   else state.assessCfg = Object.assign({}, ASSESS_DEFAULT, state.assessCfg);
   _ri = null;
+  /* 新 state 进来后，历史记录需要重新按需拉取；不能沿用上一次会话的「已加载」标记 */
+  clearRecordFetchCaches();
   /* 服务端模式下不自动回写：服务端数据才是权威，避免登录页无 token 时触发保存 */
   if (dirty && !window.__SERVER_MODE) saveState();
 }
@@ -64,7 +73,7 @@ function resetDemo() {
 
 /* ---------------- 会话 ---------------- */
 function getStore(id) { return state.stores.find(s => s.id === id) || null; }
-function getHq(id) { return state.hq.find(u => u.id === id) || null; }
+function getHq(id) { return (state.hqUsers || []).find(u => u.id === id) || null; }
 function getUser(id) { return getStore(id) || getHq(id); }
 function userName(id) { const u = getUser(id); return u ? u.name : '—'; }
 
@@ -83,7 +92,7 @@ async function login(account, pwd) {
   /* 本地单机模式（离线演示用）：先查门店再查管理公司 */
   const key = String(account).trim().toLowerCase();
   const u = state.stores.find(x => String(x.account || x.code || '').toLowerCase() === key)
-    || state.hq.find(x => String(x.account || x.id || '').toLowerCase() === key);
+    || (state.hqUsers || []).find(x => String(x.account || x.id || '').toLowerCase() === key);
   if (!u) return { ok: false, msg: '账号或密码错误' };
   if (u.enabled === false) return { ok: false, msg: '该账号已被停用，请联系管理员' };
   if (u.pwd !== pwd) return { ok: false, msg: '账号或密码错误' };
@@ -105,14 +114,17 @@ function logout() {
   if (window.__SERVER_MODE && window.Api) Api.setToken('');
 }
 const isStore = () => !!me && me.type === 'store';
-const isHq = () => !!me && me.type === 'hq';
+/* 总部不再只有 type=hq：2026-12-14 起总部人员都是 type=staff、部门含 HQ，
+   服务端在 me.isHq / isCommittee / isAdmin / isHR 上已经算好角色，这里直接采用。 */
+const isHq = () => !!me && (me.type === 'hq' || me.isHq === true);
 /* 门店侧页面（旧版式）对两种身份都成立：老的门店账号 + 新的人员账号。
    2026-12-14：人员体系上线后店长改走人员账号，若只判 type==='store'，
    这批人就落到人员版表格页 —— 现在两边统一按「门店侧」渲染。 */
 const isStoreSide = () => isStore() || (typeof isStaffUser === 'function' && isStaffUser());
-const isCommittee = () => isHq() && !!me.committee;
+const isCommittee = () => !!me && (me.isCommittee === true || (isHq() && !!me.committee));
 /* 人事权限并入管理员：管理员自带通讯录维护权；部门为「人事部」的人自动具备 */
-const isHR = () => isHq() && (!!me.admin || me.dept === '人事部');
+const isHR = () => !!me && (me.isHR === true || (isHq() && (!!me.admin || me.dept === '人事部')));
+const isAdmin = () => !!me && (me.isAdmin === true || (isHq() && !!me.admin));
 const canEditContacts = () => isCommittee() || isHR();
 
 /* =========================================================
@@ -220,16 +232,34 @@ function getRecord(taskId, storeId, key) { return recIndex()[recKey(taskId, stor
    别店记录进「数据统计」页才拉。拉回来统一并进 state.records，其它代码无感。 */
 const _taskRecLoaded = {};
 const _statsRecLoaded = {};
+function clearRecordFetchCaches() {
+  Object.keys(_taskRecLoaded).forEach((k) => delete _taskRecLoaded[k]);
+  Object.keys(_statsRecLoaded).forEach((k) => delete _statsRecLoaded[k]);
+}
 function invalidateRecIndex() { _ri = null; }
 function mergeRecords(list) {
   if (!Array.isArray(list) || !list.length) return 0;
-  const have = new Set(state.records.map((r) => recKey(r.taskId, r.storeId, r.periodKey)));
+  const idxByKey = new Map(state.records.map((r, i) => [recKey(r.taskId, r.storeId, r.periodKey), i]));
   let n = 0;
   list.forEach((r) => {
     if (!r || !r.taskId) return;
     const k = recKey(r.taskId, r.storeId, r.periodKey);
-    if (have.has(k)) return;
-    have.add(k); state.records.push(r); n++;
+    const idx = idxByKey.get(k);
+    if (idx !== undefined) {
+      /* 同一期可能先到统计接口的紧凑记录、后到详情接口的完整记录：用信息更全的那条升级 */
+      const old = state.records[idx] || {};
+      const oldHasV = Array.isArray(old.verdicts) && old.verdicts.length > 0;
+      const newHasV = Array.isArray(r.verdicts) && r.verdicts.length > 0;
+      const oldHasText = Object.prototype.hasOwnProperty.call(old, 'text');
+      const newHasText = Object.prototype.hasOwnProperty.call(r, 'text');
+      if ((!oldHasV && newHasV) || (!oldHasText && newHasText)) {
+        state.records[idx] = Object.assign({}, old, r);
+        n++;
+      }
+      return;
+    }
+    idxByKey.set(k, state.records.length);
+    state.records.push(r); n++;
   });
   if (n) invalidateRecIndex();
   return n;
@@ -254,7 +284,8 @@ async function ensureStatsRecords(days) {
     mergeRecords(r.rows.map((row) => ({
       id: 'c' + row[0] + '_' + row[1] + '_' + row[2],
       storeId: r.s[row[0]], taskId: r.t[row[1]],
-      periodKey: row[2], late: !!row[3], doneAt: row[4] || null
+      periodKey: row[2], late: !!row[3], doneAt: row[4] || null,
+      verdicts: Array.isArray(row[5]) ? row[5] : []
     })));
   } catch (e) { delete _statsRecLoaded[k]; }
 }
@@ -657,59 +688,101 @@ function autoStartDate(task) {
   return sd;
 }
 
-function createTask(data) {
+const API_BASE = (window.Api && window.Api.base) || '';
+/* 直接 fetch 的任务/需求接口也必须带当前部门头，否则多店人员会被服务端解析成主店。 */
+function directApi(method, path, body) {
+  const headers = { Authorization: 'Bearer ' + localStorage.getItem('cwsj_token_v1') };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const curStore = localStorage.getItem('cwsj_store_v1');
+  if (curStore) headers['X-CWSJ-Store'] = curStore;
+  return fetch(API_BASE + path, {
+    method: method,
+    headers: headers,
+    body: body === undefined ? undefined : JSON.stringify(body)
+  }).then(async (r) => {
+    let j = null;
+    try { j = await r.json(); } catch (_) { j = null; }
+    if (r.ok && j && typeof j.version === 'number' && window.Api && typeof Api.setVersion === 'function') {
+      Api.setVersion(j.version);
+    }
+    if (!r.ok) {
+      const out = (j && typeof j === 'object') ? j : {};
+      out.ok = false;
+      out.msg = out.msg || ('请求失败（' + r.status + '）');
+      return out;
+    }
+    return j || { ok: false, msg: '服务器返回异常（' + r.status + '）' };
+  }).catch(() => ({ ok: false, msg: '连不上服务器，请检查网络' }));
+}
+function demandApi(method, path, body) { return directApi(method, path, body); }
+function taskApi(method, path, body) { return directApi(method, path, body); }
+
+async function createTask(data) {
   const t = Object.assign({
     id: uid('T'), images: [], links: [], remindBeforeMin: 120, remindOverdue: true,
     startDate: ymd(new Date()), stopDate: null, status: 'active',
     creatorId: me.id, creatorName: me.name, createdAt: new Date().toISOString()
   }, data);
+  if (!t.dept) t.dept = (me && (me.dept || me.storeName)) || '';
   /* 首期已过 → 生效日顺延到明天（改历史数据不受影响：编辑走的是 Object.assign，不走这里） */
   t.startDate = autoStartDate(t);
+  if (window.__TASK_API__) {
+    const r = await taskApi('POST', '/api/tasks', { task: t });
+    if (!r || !r.ok) throw new Error((r && r.msg) || '创建任务失败');
+    const saved = r.task || t;
+    state.tasks.unshift(saved);
+    return saved;
+  }
   state.tasks.unshift(t);
-  if (window.__TASK_API__) { taskApi('POST', '/api/tasks', { task: t }); return t; }
   saveState();
   return t;
 }
 function findTask(id) { return state.tasks.find(t => t.id === id) || null; }
-function demandApi(method, path, body) {
-  return fetch(API_BASE + path, {
-    method: method,
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('cwsj_token_v1') },
-    body: body ? JSON.stringify(body) : undefined
-  }).then(r => r.json()).catch(() => ({ ok: false }));
-}
-const API_BASE = (window.Api && window.Api.base) || '';
-function taskApi(method, path, body) {
-  return fetch(API_BASE + path, {
-    method: method,
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('cwsj_token_v1') },
-    body: body ? JSON.stringify(body) : undefined
-  }).then(r => r.json()).catch(() => ({ ok: false }));
-}
-function stopTask(id) {
+async function stopTask(id) {
   const t = findTask(id);
-  if (t) { t.status = 'stopped'; t.stoppedAt = new Date().toISOString(); }
-  if (window.__TASK_API__) { taskApi('POST', '/api/tasks/' + encodeURIComponent(id) + '/stop'); return; }
+  if (!t) return;
+  if (window.__TASK_API__) {
+    const r = await taskApi('POST', '/api/tasks/' + encodeURIComponent(id) + '/stop');
+    if (!r || !r.ok) throw new Error((r && r.msg) || '停止任务失败');
+    Object.assign(t, r.task || { status: 'stopped', stoppedAt: new Date().toISOString() });
+    return;
+  }
+  t.status = 'stopped'; t.stoppedAt = new Date().toISOString();
   saveState();
 }
-function resumeTask(id) {
+async function resumeTask(id) {
   const t = findTask(id);
-  if (t) { t.status = 'active'; t.stoppedAt = null; }
-  if (window.__TASK_API__) { taskApi('POST', '/api/tasks/' + encodeURIComponent(id) + '/resume'); return; }
+  if (!t) return;
+  if (window.__TASK_API__) {
+    const r = await taskApi('POST', '/api/tasks/' + encodeURIComponent(id) + '/resume');
+    if (!r || !r.ok) throw new Error((r && r.msg) || '恢复任务失败');
+    Object.assign(t, r.task || { status: 'active', stoppedAt: null });
+    return;
+  }
+  t.status = 'active'; t.stoppedAt = null;
   saveState();
 }
-function removeTask(id) {
+async function removeTask(id) {
+  if (window.__TASK_API__) {
+    const r = await taskApi('DELETE', '/api/tasks/' + encodeURIComponent(id));
+    if (!r || !r.ok) throw new Error((r && r.msg) || '删除任务失败');
+  }
   state.tasks = state.tasks.filter(t => t.id !== id);
   state.records = state.records.filter(r => r.taskId !== id);
-  if (window.__TASK_API__) { taskApi('DELETE', '/api/tasks/' + encodeURIComponent(id)); return; }
-  saveState();
+  if (!window.__TASK_API__) saveState();
 }
-function patchTaskRemote(id, patch) {
+async function patchTaskRemote(id, patch) {
   const t = findTask(id);
-  if (t) Object.assign(t, patch);
-  if (window.__TASK_API__) return taskApi('PATCH', '/api/tasks/' + encodeURIComponent(id), { patch: patch });
+  if (!t) return null;
+  if (window.__TASK_API__) {
+    const r = await taskApi('PATCH', '/api/tasks/' + encodeURIComponent(id), { patch: patch });
+    if (!r || !r.ok) throw new Error((r && r.msg) || '保存任务失败');
+    if (r.task) Object.assign(t, r.task); else Object.assign(t, patch);
+    return r.task || t;
+  }
+  Object.assign(t, patch);
   saveState();
-  return Promise.resolve({ ok: true });
+  return t;
 }
 
 /* ---------------- 提交完成 ---------------- */
@@ -779,19 +852,34 @@ function canDeleteDemand(d) {
   if (!d || !me || d.deletedAt) return false;
   /* 只有「待评估 / 已驳回」可删；已进入流程或已归档的不允许 */
   if (d.status !== 'pending' && d.status !== 'rejected') return false;
-  if (me.type === 'hq') return !!me.admin;
-  if (me.type === 'store') return d.storeId === me.id;
+  if (isAdmin()) return true;
+  if (isStore() && d.storeId === me.id) return true;
+  /* 门店人员账号（staff）是否允许删除待评估需求尚未定口径，先保持不提供 */
   return false;
 }
 function visibleDemands() { return state.demands.filter(d => !d.deletedAt && !d.archivedAt); }
 function archivedDemands() { return state.demands.filter(d => !d.deletedAt && d.archivedAt); }
+function applyDemandResult(r, id) {
+  if (!r || !r.demand) return null;
+  const dd = r.demand;
+  const i = state.demands.findIndex(x => x.id === (dd.id || id));
+  if (i >= 0) state.demands[i] = dd;
+  else state.demands.unshift(dd);
+  return dd;
+}
 function canArchiveDemand(d) {
-  if (!d || !me || !(me.admin || me.isCommittee) || d.deletedAt || d.archivedAt) return false;
+  if (!d || !me || !(isAdmin() || isCommittee()) || d.deletedAt || d.archivedAt) return false;
   return d.status === 'completed' || d.status === 'confirmed';
 }
-function archiveDemandById(id, on) {
+async function archiveDemandById(id, on) {
   const d = findDemand(id);
-  if (!d || !(me.admin || me.isCommittee)) return false;
+  if (!d || !(isAdmin() || isCommittee())) return false;
+  if (window.__DEMAND_API__) {
+    const r = await demandApi('POST', '/api/demands/' + encodeURIComponent(id) + '/archive', { on: !!on });
+    if (!r || !r.ok) throw new Error((r && r.msg) || '归档操作失败');
+    applyDemandResult(r, id);
+    return true;
+  }
   if (on) {
     d.archivedAt = new Date().toISOString();
     d.archivedBy = me.name;
@@ -800,21 +888,25 @@ function archiveDemandById(id, on) {
     d.archivedAt = null; d.archivedBy = null;
     d.logs.push({ at: new Date().toISOString(), by: me.name, action: '取消归档', note: '' });
   }
-  if (window.__DEMAND_API__) { demandApi('POST', '/api/demands/' + encodeURIComponent(id) + '/archive', { on: !!on }); return true; }
   saveState(true);
   return true;
 }
-function deleteDemandById(id) {
+async function deleteDemandById(id) {
   const d = findDemand(id);
   if (!d || d.deletedAt) return false;
   if (!canDeleteDemand(d)) return false;
+  if (window.__DEMAND_API__) {
+    const r = await demandApi('DELETE', '/api/demands/' + encodeURIComponent(id));
+    if (!r || !r.ok) throw new Error((r && r.msg) || '删除需求失败');
+    applyDemandResult(r, id);
+    return true;
+  }
   /* 软删除：记录保留，列表里不再出现；顺便写一条日志，便于事后追溯 */
   d.deletedAt = new Date().toISOString();
   d.deletedBy = me.id;
-  d.deletedByName = me.name + (me.type === 'hq' ? '（' + me.dept + '）' : '（' + d.storeName + '）');
+  d.deletedByName = me.name + (isHq() ? '（' + me.dept + '）' : '（' + d.storeName + '）');
   d.logs.push({ at: d.deletedAt, by: d.deletedByName, action: '删除需求', note: '状态：' + ((DEMAND_STATUS[d.status] || {}).label || d.status) });
-  if (window.__DEMAND_API__) { demandApi('DELETE', '/api/demands/' + encodeURIComponent(id)); return true; }
-  saveState(true);   // 关键动作立刻落库
+  saveState(true);
   return true;
 }
 function demandNextCode() {
@@ -823,14 +915,22 @@ function demandNextCode() {
   return 'XQ' + d + String(n).padStart(3, '0');
 }
 function dlog(d, action, note) {
-  d.logs.push({ at: new Date().toISOString(), by: me.name + '（' + (me.type === 'store' ? me.name : me.dept) + '）', action: action, note: note || '' });
+  d.logs.push({ at: new Date().toISOString(), by: me.name + '（' + (isStore() ? me.name : (me.dept || me.storeName || '')) + '）', action: action, note: note || '' });
 }
 /* 被驳回后由提出门店修改并重新提交：回到「待评估」，清空上一轮的评估/派发/处理结果
-   （历史不会丢——都在 logs 里），让管委会重新评审。
-   2026-10-22 用户反馈：驳回后门店改不了，只能重新提一条新的，历史就断了。 */
-function resubmitDemand(id, patch) {
+   （历史不会丢——都在 logs 里），让管委会重新评审。 */
+async function resubmitDemand(id, patch) {
   const d = findDemand(id);
   if (!d) return null;
+  if (window.__DEMAND_API__) {
+    const r = await demandApi('POST', '/api/demands', { demand: {
+      id: id, storeId: me.id,
+      title: patch.title, desc: patch.desc, targetDept: patch.targetDept,
+      images: patch.images, links: patch.links
+    } });
+    if (!r || !r.ok) throw new Error((r && r.msg) || '重新提交失败');
+    return applyDemandResult(r, id) || d;
+  }
   const s = getStore(d.storeId);
   Object.assign(d, patch);
   d.status = 'pending';
@@ -844,66 +944,90 @@ function resubmitDemand(id, patch) {
     action: '修改后重新提交',
     note: '等待管委会重新评估'
   });
-  saveState(true);   // 重新提交同样是关键动作
+  saveState(true);
   return d;
 }
-function createDemand(data) {
+async function createDemand(data) {
   const s = getStore(me.id);
   const d = Object.assign({
     id: uid('XQ'), code: demandNextCode(),
-    storeId: me.id, storeName: s ? s.name : me.name,
+    storeId: me.id, storeName: s ? s.name : (me.storeName || me.name),
     images: [], links: [], createdAt: new Date().toISOString(),
     status: 'pending', review: null, assign: null, complete: null, confirm: null, logs: []
   }, data);
-  d.logs = [{ at: d.createdAt, by: s.mgr + '（' + s.name + '）', action: '提交需求', note: '' }];
+  d.logs = [{ at: d.createdAt, by: (s ? s.mgr : me.name) + '（' + (s ? s.name : d.storeName) + '）', action: '提交需求', note: '' }];
+  if (window.__DEMAND_API__) {
+    const r = await demandApi('POST', '/api/demands', { demand: d });
+    if (!r || !r.ok) throw new Error((r && r.msg) || '提交需求失败');
+    return applyDemandResult(r, d.id) || d;
+  }
   state.demands.unshift(d);
-  if (window.__DEMAND_API__) { demandApi('POST', '/api/demands', { demand: d }); return d; }
-  saveState(true);   // 提交需求是关键动作：立刻落库，避免"提交完马上刷新就没了"
+  saveState(true);
   return d;
 }
-function reviewDemand(id, result, comment) {
+async function reviewDemand(id, result, comment) {
   const d = findDemand(id); if (!d) return;
+  if (window.__DEMAND_API__) {
+    const r = await demandApi('POST', '/api/demands/' + encodeURIComponent(id) + '/review', { result: result, comment: comment });
+    if (!r || !r.ok) throw new Error((r && r.msg) || '评估失败');
+    return applyDemandResult(r, id);
+  }
   d.review = { byId: me.id, byName: me.name, at: new Date().toISOString(), result: result, comment: comment };
   d.status = result === 'pass' ? 'approved' : 'rejected';
   d.assign = null;
   d.logs.push({ at: d.review.at, by: me.name + '（管委会）', action: result === 'pass' ? '评估通过' : '评估驳回', note: comment });
-  if (window.__DEMAND_API__) { demandApi('POST', '/api/demands/' + encodeURIComponent(id) + '/review', { result: result, comment: comment }); return; }
   saveState();
 }
-function assignDemand(id, toId, expectDate, note) {
+async function assignDemand(id, toId, expectDate, note) {
   const d = findDemand(id); if (!d) return;
+  if (window.__DEMAND_API__) {
+    const r = await demandApi('POST', '/api/demands/' + encodeURIComponent(id) + '/assign', { toId: toId, expectDate: expectDate, note: note });
+    if (!r || !r.ok) throw new Error((r && r.msg) || '派发失败');
+    return applyDemandResult(r, id);
+  }
   const u = getHq(toId);
   d.assign = { toId: toId, toName: u ? u.name : '—', dept: u ? u.dept : '—', at: new Date().toISOString(), expectDate: expectDate, note: note || '' };
   d.status = 'assigned';
   d.complete = null;
   d.logs.push({ at: d.assign.at, by: me.name + '（管委会）', action: '派发给 ' + d.assign.toName + '（' + d.assign.dept + '）', note: '期望完成：' + expectDate + (note ? '　' + note : '') });
-  if (window.__DEMAND_API__) { demandApi('POST', '/api/demands/' + encodeURIComponent(id) + '/assign', { toId: toId, expectDate: expectDate, note: note }); return; }
   saveState();
 }
-function completeDemand(id, text, images, links) {
+async function completeDemand(id, text, images, links) {
   const d = findDemand(id); if (!d) return;
+  if (window.__DEMAND_API__) {
+    const r = await demandApi('POST', '/api/demands/' + encodeURIComponent(id) + '/complete', { text: text, images: images, links: links });
+    if (!r || !r.ok) throw new Error((r && r.msg) || '提交处理结果失败');
+    return applyDemandResult(r, id);
+  }
   d.complete = { byId: me.id, byName: me.name, at: new Date().toISOString(), text: text, images: images || [], links: links || [] };
   d.status = 'completed';
   d.logs.push({ at: d.complete.at, by: me.name + '（' + me.dept + '）', action: '完成处理', note: text });
-  if (window.__DEMAND_API__) { demandApi('POST', '/api/demands/' + encodeURIComponent(id) + '/complete', { text: text, images: images, links: links }); return; }
   saveState();
 }
-function confirmDemand(id, rating, comment) {
+async function confirmDemand(id, rating, comment) {
   const d = findDemand(id); if (!d) return;
+  if (window.__DEMAND_API__) {
+    const r = await demandApi('POST', '/api/demands/' + encodeURIComponent(id) + '/confirm', { rating: rating, comment: comment });
+    if (!r || !r.ok) throw new Error((r && r.msg) || '确认失败');
+    return applyDemandResult(r, id);
+  }
   d.confirm = { at: new Date().toISOString(), rating: rating, comment: comment || '' };
   d.status = 'confirmed';
   const s = getStore(d.storeId);
   d.logs.push({ at: d.confirm.at, by: (s ? s.mgr : '门店') + '（' + d.storeName + '）', action: '确认完成并评分', note: rating + ' 星' + (comment ? '　' + comment : '') });
-  if (window.__DEMAND_API__) { demandApi('POST', '/api/demands/' + encodeURIComponent(id) + '/confirm', { rating: rating, comment: comment }); return; }
   saveState();
 }
-function reopenDemand(id, comment) {
+async function reopenDemand(id, comment) {
   const d = findDemand(id); if (!d) return;
+  if (window.__DEMAND_API__) {
+    const r = await demandApi('POST', '/api/demands/' + encodeURIComponent(id) + '/reopen', { comment: comment });
+    if (!r || !r.ok) throw new Error((r && r.msg) || '退回失败');
+    return applyDemandResult(r, id);
+  }
   d.status = 'assigned';
   d.complete = null; d.confirm = null;
   const s = getStore(d.storeId);
   d.logs.push({ at: new Date().toISOString(), by: (s ? s.mgr : '门店') + '（' + d.storeName + '）', action: '退回重做', note: comment || '' });
-  if (window.__DEMAND_API__) { demandApi('POST', '/api/demands/' + encodeURIComponent(id) + '/reopen', { comment: comment }); return; }
   saveState();
 }
 
@@ -931,7 +1055,7 @@ function removeContact(id) {
 function buildReminders() {
   const now = new Date();
   const out = { urgent: [], soon: [], info: [] };
-  if (isStore()) {
+  if (isStoreSide()) {
     pendingOccurrences(me.id, 7, now).forEach(it => {
       const o = {
         type: 'task', id: it.task.id, key: it.key, due: it.due,
@@ -973,23 +1097,30 @@ function storesByCity() {
   return g;
 }
 function allStores() { return state.stores.slice(); }
+function hqDeptList() {
+  const out = ['总部'];
+  (state.departments || []).forEach((d) => { if (d && out.indexOf(d) < 0) out.push(d); });
+  return out;
+}
 function hqByDept() {
   const g = {};
-  state.departments.forEach(d => { g[d] = []; });
-  state.hq.forEach(u => { (g[u.dept] = g[u.dept] || []).push(u); });
+  hqDeptList().forEach(d => { g[d] = []; });
+  (state.hqUsers || []).forEach(u => { const d = u.dept || '总部'; (g[d] = g[d] || []).push(u); });
   return g;
 }
 function hqSelectList() {
   const g = hqByDept();
-  const out = [];
-  state.departments.forEach(d => { if (g[d] && g[d].length) out.push({ dept: d, users: g[d] }); });
-  return out;
+  const order = hqDeptList();
+  Object.keys(g).forEach(d => { if (order.indexOf(d) < 0) order.push(d); });
+  return order.map(dept => ({
+    dept,
+    users: (g[dept] || []).filter(u => u.enabled !== false),
+  })).filter(x => x.users.length);
 }
 
 /* =========================================================
    管理员后台（门店 / 分区 / 部门 / 账号 / 权限）
    ========================================================= */
-const isAdmin = () => !!me && !!me.admin;
 
 function nextStoreId() {
   let max = 0;
@@ -1001,11 +1132,7 @@ function nextStoreCode() {
   state.stores.forEach(s => { const m = /^S(\d+)$/.exec(s.code); if (m) max = Math.max(max, Number(m[1])); });
   return 'S' + String(max + 1).padStart(3, '0');
 }
-function nextHqId() {
-  let max = 0;
-  state.hq.forEach(u => { const m = /^HQ(\d+)$/.exec(u.id); if (m) max = Math.max(max, Number(m[1])); });
-  return 'HQ' + String(max + 1).padStart(2, '0');
-}
+
 
 /* =========================================================
    门店 / 人员账号的增删改
@@ -1056,43 +1183,6 @@ function removeDepartment(name) {
   state.departments = state.departments.filter(d => d !== name);
   saveState();
 }
-async function addHqUser(data) {
-  if (window.__SERVER_MODE && window.Api) {
-    const r = await Api.adminSave('hq', 'create', null, data);
-    return (state.hq || []).find(u => u.id === r.id) || null;
-  }
-  const u = Object.assign({
-    id: nextHqId(), account: nextHqId(), enabled: true,
-    committee: false, admin: false, pwd: '123456', type: 'hq'
-  }, data);
-  state.hq.push(u);
-  state.contacts.push({
-    id: uid('C'), name: u.name, dept: u.dept, title: u.title,
-    duty: u.duty || '（待人事部补充）', phone: u.phone || '', wechat: '', email: ''
-  });
-  saveState(); return u;
-}
-async function updateHqUser(id, patch) {
-  const u = getHq(id); if (!u) return;
-  if (window.__SERVER_MODE && window.Api) {
-    await Api.adminSave('hq', 'update', id, Object.assign({}, u, patch));
-    return;
-  }
-  Object.assign(u, patch);
-  const c = state.contacts.find(c => c.name === u.name && c.dept === u.dept);
-  if (c && patch.dept) c.dept = patch.dept;
-  if (c && patch.title) c.title = patch.title;
-  saveState();
-}
-async function removeHqUser(id) {
-  if (window.__SERVER_MODE && window.Api) {
-    await Api.adminSave('hq', 'delete', id, null);
-    return;
-  }
-  state.hq = state.hq.filter(u => u.id !== id);
-  saveState();
-}
-
 /* 服务端写接口返回权威 state 后，清掉完成记录索引缓存 */
 window.__refreshAfterServerWrite = function () { _ri = null; };
 

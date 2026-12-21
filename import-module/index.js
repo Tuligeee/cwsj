@@ -23,6 +23,9 @@ const crypto = require('crypto');
 const { readSheet } = require('./lib/parse');
 const { validate } = require('./lib/validate');
 const { buildStoreIndex, COLUMNS } = require('./lib/schema');
+const split = require('../src/split.js');
+const snapshots = require('../src/snapshots');
+const changelog = require('../src/changelog');
 
 const TEMPLATE_XLSX = path.join(__dirname, 'templates', '任务批量导入模板.xlsx');
 const TEMPLATE_CSV = path.join(__dirname, 'templates', '任务批量导入模板.csv');
@@ -130,6 +133,7 @@ module.exports = function mountImport(app, deps) {
     }));
 
     /* 新任务放最前，任务列表按 createdAt 倒序时一眼能看到 */
+    const _before = changelog.capture(state);
     state.tasks = created.concat(state.tasks || []);
 
     const w = saveState(state, version, req.actor.id);
@@ -139,6 +143,16 @@ module.exports = function mountImport(app, deps) {
         msg: '导入过程中数据被其他人更新，为保证不重复下发，本次整批未导入，请刷新后重试',
       });
     }
+
+    /* 铁律：state_doc 写完必须镜像到业务表；页面读的是业务表，不同步 = 导入“消失” */
+    try {
+      split.syncToTables(state);
+    } catch (e) {
+      log(req.actor.id, 'import.sync.fail', e.message);
+      return res.status(500).json({ ok: false, msg: '导入已写入主数据但同步任务表失败，请联系管理员检查后重试' });
+    }
+    try { changelog.commit(_before, state, req.actor.id); } catch (e) { console.error('changelog.fail', e.message); }
+    try { snapshots.snapshot(state, w.version, req.actor.id, '批量导入'); } catch (e) {}
 
     log(req.actor.id, 'import.commit',
       `${created.length} 条任务 / 合计 ${created.reduce((n, t) => n + t.storeIds.length, 0)} 个门店`);

@@ -31,7 +31,16 @@ function safeArr(s) {
 }
 
 function sign(user, extra) {
-  const payload = { uid: user.id, t: user.type };
+  /* 2026-12-21 批次1 F4：token_version 随改密递增。
+     旧版本已签发、没有 tv 的 token 按 0 处理；旧库没有 token_version 列时
+     row.token_version 为 undefined → 0。签发阶段保留兜底，避免异步登录路由
+     在临时 DB 抖动时产生未捕获异常；校验阶段仍严格比对 token_version。 */
+  let tv = 0;
+  try {
+    const row = findUserById(user.id);
+    tv = Number(row && row.token_version) || 0;
+  } catch (e) { tv = 0; }
+  const payload = { uid: user.id, t: user.type, tv };
   /* du = 钉钉 userid：一钉多身份切换时要靠它证明「这个钉钉号绑着哪些账号」 */
   if (extra && extra.du) payload.du = String(extra.du);
   return jwt.sign(payload, SECRET, { expiresIn: TTL });
@@ -84,7 +93,7 @@ function loadActor(uid, opt) {
       isHq: inHq,
       /* 总部部门里才带管理能力；门店部门里一律没有 */
       isCommittee: inHq && !!profile.committee,
-      isHR: inHq && !!profile.admin,
+      isHR: inHq && (!!profile.admin || profile.dept === '人事部'),
       isAdmin: inHq && !!profile.admin,
     };
   }
@@ -118,6 +127,13 @@ const STAFF_WRITE_ALLOW = new Set([
   '/api/upload', '/api/upload/video', '/api/upload/video/rotate', '/api/inbox/read',
 ]);
 
+/* 需求动作是动态路径（/api/demands/:id/confirm、/reopen），不能只靠上面的精确集合；
+   只放行门店本就能做的确认/退回，其余动作仍交给各路由里的角色校验。 */
+function staffWriteAllowed(path) {
+  if (STAFF_WRITE_ALLOW.has(path)) return true;
+  return /^\/api\/demands\/[^/]+\/(?:confirm|reopen)$/.test(path);
+}
+
 /** 中间件：解析 Bearer token 并挂载 req.actor */
 function requireAuth(req, res, next) {
   const h = req.headers.authorization || '';
@@ -131,8 +147,17 @@ function requireAuth(req, res, next) {
   }
   const actor = loadActor(payload.uid, { store: req.headers['x-cwsj-store'], du: payload.du });
   if (!actor) return res.status(403).json({ ok: false, code: 'DISABLED', msg: '账号已停用，请联系管理员' });
+  /* F4：改密/重置密码后 token_version 递增，旧 token 立即失效。
+     旧 token 没有 tv 字段时按 0 处理，避免升级时把所有人踢下线。
+     这里不做异常降级：数据库读不出来时宁可 500，也不能放行可能已吊销的 token。 */
+  const current = findUserById(payload.uid);
+  const currentTv = Number(current && current.token_version) || 0;
+  const tokenTv = payload.tv === undefined ? 0 : Number(payload.tv);
+  if (tokenTv !== currentTv) {
+    return res.status(401).json({ ok: false, code: 'TOKEN_REVOKED', msg: '登录已失效，请重新登录' });
+  }
   /* 人员账号默认只读；但在「总部」部门里就是总部身份，照旧可写（2026-12-10） */
-  if (actor.type === 'staff' && !actor.isHq && req.method !== 'GET' && !STAFF_WRITE_ALLOW.has(req.path)) {
+  if (actor.type === 'staff' && !actor.isHq && req.method !== 'GET' && !staffWriteAllowed(req.path)) {
     return res.status(403).json({ ok: false, code: 'FORBIDDEN', msg: '当前身份只能查看，不能修改' });
   }
   req.actor = actor;
@@ -147,4 +172,4 @@ const need = (...roles) => (req, res, next) => {
   next();
 };
 
-module.exports = { sign, requireAuth, need, loadActor, SECRET };
+module.exports = { sign, requireAuth, need, loadActor, SECRET, staffWriteAllowed };

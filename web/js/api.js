@@ -92,6 +92,7 @@
       return r;
     },
     get version() { return version; },
+    setVersion(v) { if (typeof v === 'number' && isFinite(v)) version = v; },
 
     async login(account, pwd, role) {
       const r = await request('POST', '/api/login', { account, pwd, role });
@@ -121,7 +122,11 @@
     },
 
     async changePassword(oldPwd, newPwd) {
-      return request('POST', '/api/change-password', { oldPwd, newPwd });
+      const r = await request('POST', '/api/change-password', { oldPwd, newPwd });
+      /* F4：改密后服务端返回当前会话的新 token；旧 token 已失效。
+         数据版本没变，不要把 version 清零，否则下一次整份保存会误报冲突。 */
+      if (r && r.token) setToken(r.token);
+      return r;
     },
 
     /* ---- 完成记录：原子写 ----

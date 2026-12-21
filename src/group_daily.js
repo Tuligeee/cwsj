@@ -28,7 +28,7 @@ const DEF = {
   hour: 10,
   minute: 0,
   url: '',
-  exclude: ['ST20'],            /* 测试门店不往群里报 */
+  exclude: [],                  /* 2026-12-21 批次1：ST20 已转正式，不再默认排除 */
   boardLink: LINK_BASE + '#hq-board',
 };
 
@@ -70,7 +70,13 @@ function periodOf(task, dateStr) {
   if (task.stopDate && task.stopDate < dateStr) return null;
   if (task.cycle === 'daily') return dateStr;
   if (task.cycle === 'weekly') return Number(task.weekday) === isoWd(d) ? weekKey(d) : null;
-  if (task.cycle === 'monthly') return Number(task.monthDay) === d.getDate() ? monthKey(d) : null;
+  if (task.cycle === 'monthly') {
+    /* 2026-12-21 批次1 P1#2：31 号在 30 天月按 30 号，2 月按月末。 */
+    const raw = Number(task.monthDay);
+    if (!Number.isFinite(raw) || raw <= 0) return null;
+    const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    return Math.min(raw, last) === d.getDate() ? monthKey(d) : null;
+  }
   if (task.cycle === 'once') {
     if (!task.deadline) return null;
     return String(task.deadline).slice(0, 10) === dateStr ? 'once' : null;
@@ -92,6 +98,7 @@ function build(dateStr, opts) {
   const byStore = new Map();
   let totalItems = 0;
   tasks.forEach((t) => {
+    if (t.privacy) return;                       /* 2026-12-21 批次1 P1#2：隐私任务不进群报 */
     const key = periodOf(t, date);
     if (!key) return;
     (t.storeIds || []).forEach((sid) => {
@@ -130,18 +137,42 @@ function build(dateStr, opts) {
   return { date, text, stores: rows, totalStores: rows.length, totalItems, skip: rows.length === 0 };
 }
 
+/* 2026-12-21 批次1 P1#3：D1 也服从通知测试隔离。
+   测试环境下只允许发给显式配置的测试 webhook；找不到就拒发，绝不使用生产群 url。 */
+function sendGuard() {
+  if (process.env.NOTIFY_OFF === '1') return { blocked: true, reason: 'NOTIFY_OFF 禁止发送钉钉' };
+  let testMode = process.env.NOTIFY_TEST_MODE === '1';
+  if (!testMode) {
+    try {
+      const r = db.prepare("SELECT v FROM notify_cfg WHERE k = 'test_mode'").get();
+      testMode = !!(r && String(r.v) === '1');
+    } catch (e) { /* notify_cfg 未建表时按非测试模式；除非显式环境变量 */ }
+  }
+  if (testMode) {
+    const u = String(process.env.GROUP_DAILY_TEST_URL || process.env.D1_TEST_URL || '').trim();
+    if (!/^https?:\/\//i.test(u)) {
+      return { blocked: true, testMode: true, reason: '测试环境未配置 D1 测试 webhook，已拒绝发送' };
+    }
+    return { blocked: false, testMode: true, url: u };
+  }
+  return { blocked: false, testMode: false };
+}
+
 /** 发到群（webhook） */
 async function send(dateStr, opts) {
+  const guard = sendGuard();
+  if (guard.blocked) return { ok: false, skipped: true, reason: guard.reason, date: dateStr || ymd(new Date(Date.now() - 86400000)) };
   const o = Object.assign({}, cfg(), opts || {});
   const b = build(dateStr, opts);
   if (b.skip) return { ok: true, skipped: true, reason: '没有未完成，不发', date: b.date };
-  if (!o.url) return { ok: false, skipped: true, reason: '没有配置群机器人 webhook', date: b.date };
+  const targetUrl = guard.testMode ? guard.url : String(o.url || '');
+  if (!targetUrl) return { ok: false, skipped: true, reason: '没有配置群机器人 webhook', date: b.date };
   const body = {
     msgtype: 'markdown',
     markdown: { title: '昨日任务未完成 ' + b.date.slice(5), text: b.text },
   };
   try {
-    const r = await fetch(o.url, {
+    const r = await fetch(targetUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

@@ -113,8 +113,8 @@ function seedIfEmpty() {
     if (process.env.SEED_BIZ === 'demo') {
       try {
         biz = buildSeedState();
-        if (biz.stores.length !== storeRows.length || biz.hq.length !== hqRows.length) {
-          console.warn(`[seed] 前后端人员数量不一致：前端 ${biz.stores.length}店/${biz.hq.length}人，users 表 ${storeRows.length}店/${hqRows.length}人`);
+        if (biz.stores.length !== storeRows.length || (biz.hqUsers || []).length !== hqRows.length) {
+          console.warn(`[seed] 前后端人员数量不一致：前端 ${biz.stores.length}店/${(biz.hqUsers || []).length}人，users 表 ${storeRows.length}店/${hqRows.length}人`);
         }
       } catch (e) {
         console.warn('[seed] 复用前端种子失败，回退空集合：' + e.message);
@@ -171,7 +171,9 @@ function findUserById(id) {
   return db.prepare('SELECT * FROM users WHERE id = ?').get(id);
 }
 function setPassword(id, plain) {
-  db.prepare('UPDATE users SET pwd_hash = ? WHERE id = ?').run(bcrypt.hashSync(plain, 10), id);
+  /* 2026-12-21 批次1 F4：改密/重置密码同时递增 token_version，使旧 JWT 失效。 */
+  db.prepare('UPDATE users SET pwd_hash = ?, token_version = COALESCE(token_version, 0) + 1 WHERE id = ?')
+    .run(bcrypt.hashSync(plain, 10), id);
 }
 function log(userId, action, detail) {
   try {

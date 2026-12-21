@@ -54,7 +54,7 @@ function buildSeedState() {
     departments: raw.departments || [],
     assessCfg: raw.assessCfg || null,
     stores: stripSecrets(raw.stores),
-    hq: stripSecrets(raw.hq),
+    hqUsers: stripSecrets(raw.hqUsers),
     tasks: raw.tasks || [],
     records: raw.records || [],
     demands: raw.demands || [],

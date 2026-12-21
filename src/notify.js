@@ -14,6 +14,7 @@ const path = require('path');
 const S = require(path.join(__dirname, 'db.js'));
 const db = S.db;
 const ding = require('./ding.js');
+const hqRoster = require('./hq_roster.js');
 
 /* 2026-11-11 换域名：优先读环境变量 CWSJ_LINK（systemd 里配），默认走新域名 */
 const LINK_BASE = (process.env.CWSJ_LINK || 'https://mancado.cn/cwsj/').replace(/\/?$/, '/');
@@ -136,9 +137,19 @@ function openVerdict(rec) {
 }
 
 /* ---------- 收件人 ---------- */
+/* 统一解析钉钉 userid：人员表（新体系）→ ding_map（旧账号绑定）。
+   人员账号建号只写 users.ding_userid，不写 ding_map；这里不兜住，门店提醒就会全部被 skip。
+   旧 state.hq 不再参与解析，HQ 派生名单的 dingUserId 同样来自 users.ding_userid。 */
 function dingOf(userId) {
-  const m = db.prepare('SELECT ding_userid FROM ding_map WHERE user_id = ?').get(userId);
-  return m ? m.ding_userid : null;
+  const id = String(userId || '');
+  if (!id) return null;
+  try {
+    const u = db.prepare('SELECT ding_userid FROM users WHERE id = ? AND enabled = 1').get(id);
+    if (u && u.ding_userid) return String(u.ding_userid);
+  } catch (e) { /* 旧库没有 users 列时继续回落 */ }
+  const m = db.prepare('SELECT ding_userid FROM ding_map WHERE user_id = ?').get(id);
+  if (m && m.ding_userid) return String(m.ding_userid);
+  return null;
 }
 
 /* ---------- 门店收件人（2026-12-14）----------
@@ -186,9 +197,8 @@ function hqDing(h) {
   return dingOf(h.id);
 }
 function committee() {
-  const st = S.getState().state;
-  return (st.hq || []).filter(h => h.committee && h.enabled !== false)
-    .map(h => ({ id: h.id, name: h.name, ding: hqDing(h) })).filter(x => x.ding);
+  return hqRoster.listHqUsers({ activeOnly: true }).filter((h) => h.committee)
+    .map((h) => ({ id: h.id, name: h.name, ding: hqDing(h) })).filter((x) => x.ding);
 }
 
 /* ---------- 限流 / 免打扰 ---------- */
@@ -398,7 +408,7 @@ function build(now) {
         /* ---- 已提交：A5 / A6 不合格 / A7 警告 / A8 重做已交 ---- */
         if (rec.doneAt && task.creatorId && (now - new Date(rec.doneAt)) < 24 * 3600000) {
           /* A5 门店已提交 → 通知任务创建人 */
-          const creator = (state.hq || []).find(h => h.id === task.creatorId);
+          const creator = hqRoster.findStaffUser(task.creatorId);
           const cd = creator ? hqDing(creator) : dingOf(task.creatorId);
           if (cd) {
             push({
@@ -445,7 +455,7 @@ function build(now) {
         if (lastResolved && rec.doneAt
           && new Date(rec.doneAt).getTime() > new Date(lastResolved.at).getTime()
           && (now - new Date(rec.doneAt)) < 24 * 3600000) {
-          const creator2 = (state.hq || []).find(h => h.id === task.creatorId);
+          const creator2 = hqRoster.findStaffUser(task.creatorId);
           const cd2 = creator2 ? hqDing(creator2) : dingOf(task.creatorId);
           if (cd2) {
             push({
@@ -473,7 +483,7 @@ function build(now) {
     const storeDing = dingOf(d.storeId);
     const toStore = storeDing ? [{ id: d.storeId, name: store ? (store.mgr || store.name) : d.storeName, ding: storeDing }] : [];
     const toAssignee = d.assign && d.assign.toId ? (() => {
-      const h = (state.hq || []).find(x => x.id === d.assign.toId);
+      const h = hqRoster.findStaffUser(d.assign.toId);
       const dg = h ? hqDing(h) : dingOf(d.assign.toId);
       return dg ? [{ id: d.assign.toId, name: d.assign.toName || (h && h.name) || '责任人', ding: dg }] : [];
     })() : [];
@@ -702,6 +712,12 @@ async function flush() {
   if (testMode && !forceTo) {
     return { ok: false, sent: 0, failed: 0, msg: '测试环境未配置转发目标，已拒绝发送（防止误发门店）' };
   }
+  /* 2026-12-21 批次1 P1#3：forceTo 必须先解析成功；解析不到时整批拒绝，
+     不能再回落到真实收件人。 */
+  const forceDingId = forceTo ? dingOf(forceTo) : null;
+  if (forceTo && !forceDingId) {
+    return { ok: false, sent: 0, failed: 0, msg: '测试转发目标无法解析为钉钉账号，已拒绝发送' };
+  }
   for (const r of rows) {
     /* 测试白名单：名单外的人不发钉钉（站内消息照常） */
     if (wl.length && wl.indexOf(r.person_id) < 0) {
@@ -709,15 +725,14 @@ async function flush() {
       failed++;
       continue;
     }
-    const mp = db.prepare('SELECT ding_userid FROM ding_map WHERE user_id = ?').get(r.person_id);
-    const h = (S.getState().state.hq || []).find(x => x.id === r.person_id);
     /* 显式 noNotify 的人才不推钉钉（2026-11-25 用户定：Andy 不提醒、Caly 要提醒）。
-       「职务 Boss」只负责通讯录隐藏，不再顺带关提醒。站内消息照常。 */
-    if (h && h.noNotify) {
+       「职务 Boss」只负责通讯录隐藏，不再顺带关提醒。站内消息照常。
+       2026-12-21 Plan02：开关适用于所有人员，直接查 users.profile.noNotify。 */
+    if (hqRoster.isNoNotify(r.person_id)) {
       db.prepare("UPDATE notify_log SET status='skipped', reason='不接收提醒' WHERE event_key=? AND person_id=?").run(r.event_key, r.person_id);
       failed++; continue;
     }
-    const dingId = (h && h.dingUserId) || (mp && mp.ding_userid);
+    const dingId = dingOf(r.person_id);
     if (!dingId) {
       db.prepare("UPDATE notify_log SET status='skipped', reason='没有钉钉账号' WHERE event_key=? AND person_id=?").run(r.event_key, r.person_id);
       failed++; continue;
@@ -725,9 +740,7 @@ async function flush() {
     let res;
     let realDingId = dingId;
     if (forceTo) {
-      const fh = (S.getState().state.hq || []).find(x => x.id === forceTo);
-      const fm = db.prepare('SELECT ding_userid FROM ding_map WHERE user_id = ?').get(forceTo);
-      realDingId = (fh && fh.dingUserId) || (fm && fm.ding_userid) || dingId;
+      realDingId = forceDingId;   /* 已在上方校验，绝不回落真实收件人 */
     }
     try {
       res = await ding.sendMarkdown(realDingId, r.title, r.body);

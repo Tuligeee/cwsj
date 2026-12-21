@@ -72,22 +72,27 @@ function markRead(personId, keys) {
 }
 
 function register(app, requireAuth) {
+  /* 站内信是「人」的收件箱：staff 在门店部门时 actor.id 是店号，真正的收件人 id 在 personId。
+     老门店账号没有 personId，才回落到 actor.id。 */
+  const who = (req) => (req.actor && (req.actor.personId || req.actor.id)) || '';
   app.get('/api/inbox', requireAuth, (req, res) => {
+    const pid = who(req);
     res.json({
       ok: true,
-      unread: unread(req.actor.id),
-      rows: list(req.actor.id, req.query.limit),
+      unread: unread(pid),
+      rows: list(pid, req.query.limit),
     });
   });
 
   app.get('/api/inbox/unread', requireAuth, (req, res) => {
-    res.json({ ok: true, unread: unread(req.actor.id) });
+    res.json({ ok: true, unread: unread(who(req)) });
   });
 
   app.post('/api/inbox/read', requireAuth, (req, res) => {
     const keys = (req.body || {}).keys;
-    const n = markRead(req.actor.id, keys);
-    res.json({ ok: true, updated: n, unread: unread(req.actor.id) });
+    const pid = who(req);
+    const n = markRead(pid, keys);
+    res.json({ ok: true, updated: n, unread: unread(pid) });
   });
 }
 

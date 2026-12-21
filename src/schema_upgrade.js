@@ -85,8 +85,9 @@ function ensurePosition() {
     `);
     changed = true;
   }
-  /* users 增列：档位、多部门、角色名（冗余一份，列表页不用连表） */
-  [['tier', 'TEXT'], ['depts', 'TEXT'], ['roles', 'TEXT'], ['position', 'TEXT']].forEach(([col, type]) => {
+  /* users 增列：档位、多部门、角色名（冗余一份，列表页不用连表）
+     2026-12-21 批次1 F4：token_version 用于改密/重置后吊销旧 JWT。 */
+  [['tier', 'TEXT'], ['depts', 'TEXT'], ['roles', 'TEXT'], ['position', 'TEXT'], ['token_version', 'INTEGER NOT NULL DEFAULT 0']].forEach(([col, type]) => {
     if (!hasCol('users', col)) { db.exec('ALTER TABLE users ADD COLUMN ' + col + ' ' + type); changed = true; }
   });
   return { changed };

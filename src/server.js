@@ -21,6 +21,9 @@ const { sign, requireAuth, need } = require('./auth');
 const split = require('./split');
 const staff = require('./staff');
 const dingRoles = require('./ding_roles');
+const loginGuard = require('./login_guard');
+const passwordVerify = require('./password_verify');
+const hqRoster = require('./hq_roster');
 
 /* 账号体系升级（2026-11-30）：users 加 staff 类型、建 dept 表、ding_people 补列。
    幂等，跑第二遍不改任何东西。放在这里＝进程启动即完成，不需要手工迁移脚本。 */
@@ -61,7 +64,7 @@ app.get('/api/health', (req, res) => {
 
 /* ---------------- 登录 ---------------- */
 /* 不要求前端选身份：账号在库里全局唯一，服务端查出是门店还是管理公司 */
-app.post('/api/login', (req, res) => {
+app.post('/api/login', async (req, res) => {
   const { account, pwd } = req.body || {};
   if (!account || !pwd) return res.status(400).json({ ok: false, msg: '请输入账号和密码' });
 
@@ -69,10 +72,29 @@ app.post('/api/login', (req, res) => {
   const row = findUserByAccount(key);
   if (!row) return res.status(401).json({ ok: false, msg: '账号或密码错误' });
   if (!row.enabled) return res.status(403).json({ ok: false, msg: '该账号已被停用，请联系管理员' });
-  if (!bcrypt.compareSync(String(pwd), row.pwd_hash)) {
+
+  /* 2026-12-21 批次1 F1：先过失败限速，再做 bcrypt（异步，不阻塞事件循环）。 */
+  const gate = loginGuard.check(key);
+  if (gate.locked) {
+    res.set('Retry-After', String(gate.retryAfter));
+    return res.status(429).json({ ok: false, code: 'LOGIN_LOCKED', retryAfter: gate.retryAfter, msg: '密码错误次数过多，请稍后再试' });
+  }
+  let pass = false;
+  try {
+    pass = await verifyPassword(String(pwd), row.pwd_hash);
+  } catch (e) {
+    return res.status(500).json({ ok: false, msg: '登录失败，请稍后重试' });
+  }
+  if (!pass) {
+    const g = loginGuard.fail(key);
     log(row.id, 'login.fail', `账号 ${key}`);
+    if (g.locked) {
+      res.set('Retry-After', String(g.retryAfter));
+      return res.status(429).json({ ok: false, code: 'LOGIN_LOCKED', retryAfter: g.retryAfter, msg: '密码错误次数过多，请稍后再试' });
+    }
     return res.status(401).json({ ok: false, msg: '账号或密码错误' });
   }
+  loginGuard.success(key);
 
   const profile = JSON.parse(row.profile);
   const token = sign({ id: row.id, type: row.type });
@@ -91,6 +113,17 @@ app.post('/api/login', (req, res) => {
 
 function isDefaultPwd(plain) {
   return plain === (require('./db').DEFAULT_STORE_PWD) || plain === '123456';
+}
+
+/* F1：正常路径走 worker；只有 worker 不可用时才退回 bcrypt.compare。
+   退回路径仍不会像 compareSync 那样一次性卡死，但会失去“主线程完全不参与哈希”的隔离。 */
+async function verifyPassword(plain, hash) {
+  try {
+    return await passwordVerify.verify(plain, hash);
+  } catch (e) {
+    console.error('[cwsj] password worker 不可用，退回主线程校验：' + (e.message || e));
+    return bcrypt.compare(plain, hash);
+  }
 }
 
 /* ---------------- 钉钉登录（2026-11-24） ----------------
@@ -116,12 +149,34 @@ function trimDemands(actor, all) {
 /* 隐私任务的可见性判定与脱敏：规则与实现都在 src/privacy.js（纯函数，有单测） */
 const { canSeeTask, redactTask, stripRecord } = require('./privacy');
 
+/* 哪些人能编辑任务：发布人 / 管理员 / 管委会；隐私任务只允许发布人和管理员。
+   必须和 tasks_api.js 的 ownerOrAdmin 保持同一口径，否则整份 PUT 会绕过单条接口的权限。 */
+function canEditTaskState(actor, t) {
+  if (!actor || !t) return false;
+  if (t.privacy) return !!(actor.isAdmin || t.creatorId === actor.id);
+  return !!(actor.isAdmin || actor.isCommittee || t.creatorId === actor.id);
+}
+
 /* 「职务」写 boss 就是老板：不显示在通讯录、也不收钉钉提醒。
    2026-11-25 用户定：部门保持原样（管委会），只靠职务这个字段标记。 */
 function isBoss(u) {
   if (!u) return false;
   if (u.hiddenContacts) return true;
   return String(u.title || '').trim().toLowerCase() === 'boss';
+}
+
+/* 返回给浏览器的作品视图：旧 state.hq 只留数据库备份，不下发；总部名单统一用 users 派生。 */
+function clientState(base) {
+  const state = Object.assign({}, base || {});
+  delete state.hq;
+  state.hqUsers = hqRoster.listHqUsers();
+  const bossIds = new Set(
+    [].concat(state.hqUsers || [], state.stores || []).filter(isBoss).map((u) => u.id)
+  );
+  if (bossIds.size) {
+    state.contacts = (state.contacts || []).filter((c) => !(c.refId && bossIds.has(c.refId)));
+  }
+  return state;
 }
 
 app.get('/api/bootstrap', requireAuth, (req, res) => {
@@ -151,7 +206,7 @@ app.get('/api/bootstrap', requireAuth, (req, res) => {
     );
     const ids = new Set(myTasks.map((t) => t.id));
     /* 统计页要看这家店的全部提交记录（不只当前在跑的任务） */
-    let myRecords = (base.records || []).filter((r) => myStores.indexOf(r.storeId) >= 0);
+    let myRecords = (base.records || []).filter((r) => myStores.indexOf(r.storeId) >= 0 && ids.has(r.taskId));
     /* 首屏只带「每个任务 × 每店最新一期」（2026-12-12 从正式合并），历史明细走 /api/records。
        2026-12-14：按任务去重会把多店人员另一家店的记录挤掉（切到二店看不到二店的提交），
        改成任务 + 门店一起做键。 */
@@ -174,7 +229,7 @@ app.get('/api/bootstrap', requireAuth, (req, res) => {
       me: Object.assign({}, req.actor, { caps }),
       state: {
         meta: base.meta || {}, regions: [], departments: [],
-        stores: store ? [store] : [], hq: [],
+        stores: store ? [store] : [], hqUsers: [],
         tasks: myTasks, records: myRecords,
         /* 提需：店长能看本店的（trimDemands 按 isStore 过滤）；其他人给空 */
         demands: caps.indexOf('store.demand') >= 0 ? trimDemands(seenAsStore, base.demands) : [],
@@ -198,14 +253,7 @@ app.get('/api/bootstrap', requireAuth, (req, res) => {
     if (req.actor.isStore && r.storeId !== req.actor.id) return stripRecord(r);
     return r;
   });
-  const state = Object.assign({}, base, { demands: visible, tasks: tasks, records: records });
-  /* boss 不进通讯录：不管历史残留还是别处写进来的，返回前统一剔掉 */
-  const bossIds = new Set(
-    [].concat(base.hq || [], base.stores || []).filter(isBoss).map(u => u.id)
-  );
-  if (bossIds.size) {
-    state.contacts = (base.contacts || []).filter(c => !(c.refId && bossIds.has(c.refId)));
-  }
+  const state = clientState(Object.assign({}, base, { demands: visible, tasks: tasks, records: records }));
   res.json({ ok: true, version: st.version, updatedAt: st.updatedAt, state: state, me: req.actor });
 });
 
@@ -228,8 +276,28 @@ app.put('/api/state', requireAuth, (req, res) => {
      否则任何人下一次「整份保存」都会把别人刚提交的记录冲掉 —— 这正是并发丢数据的根因。
      例外：管理员显式带 forceRecords:true（仅供测试夹具 reset 使用）。 */
   const cur = getState();
+  /* 2026-12-21 Plan02：旧 hq 只留数据库备份，不接受客户端回写；hqUsers 是派生数据不落库。 */
+  if (cur && cur.state) {
+    if (cur.state.hq !== undefined) data.hq = cur.state.hq;
+    else delete data.hq;
+  }
+  delete data.hqUsers;
   if (cur && !(req.body && req.body.forceRecords === true && req.actor.isAdmin)) {
     data.records = cur.state.records;
+  }
+
+  /* 非管理员保存整份数据时，组织/通讯录等受保护集合一律沿用服务端现值。
+     这些字段有各自的管理接口；整份 PUT 不能再当绕过权限的后门。 */
+  if (cur) {
+    const old = cur.state;
+    const preserve = (key, allowed) => {
+      if (!allowed && old && old[key] !== undefined) data[key] = old[key];
+    };
+    const admin = !!(req.actor.isAdmin);
+    preserve('stores', admin);
+    preserve('regions', admin);
+    preserve('departments', admin);
+    preserve('contacts', admin || req.actor.isCommittee || req.actor.isHR);
   }
 
   /* 隐私任务回写合并（2026-11-16）：看不到的任务一律沿用服务端版本，
@@ -240,14 +308,24 @@ app.put('/api/state', requireAuth, (req, res) => {
     const inMap = new Map(inTasks.map((t) => [t && t.id, t]));
     const merged = prevTasks.map((old) => {
       if (!canSeeTask(req.actor, old)) return old;       // 看不到 → 一律服务端说了算
+      if (!canEditTaskState(req.actor, old)) return old; // 能看但不能改 → 也不许整份覆盖
       const nt = inMap.get(old.id);
       if (!nt || nt.redacted) return old;                // 没带 / 带回来的是脱敏存根 → 保留原文
-      return nt;
+      /* 2026-12-21 批次1 F5：整份 PUT 也不能改任务归属字段。 */
+      return Object.assign({}, nt, {
+        id: old.id, creatorId: old.creatorId, creatorName: old.creatorName,
+        dept: old.dept, createdAt: old.createdAt,
+      });
     });
     inTasks.forEach((nt) => {
       if (!nt || nt.redacted || !nt.id) return;
       if (prevTasks.some((p) => p.id === nt.id)) return;
-      if (req.actor.isAdmin || nt.creatorId === req.actor.id) merged.unshift(nt);
+      if (req.actor.isAdmin || nt.creatorId === req.actor.id) {
+        merged.unshift(Object.assign({}, nt, {
+          creatorId: req.actor.id, creatorName: req.actor.name || '',
+          dept: req.actor.dept || '总部', createdAt: new Date().toISOString(),
+        }));
+      }
     });
     data.tasks = merged;
   }
@@ -390,7 +468,7 @@ app.put('/api/state', requireAuth, (req, res) => {
   if (!r.ok && r.code === 'VERSION_CONFLICT') {
     const st = getState();
     return res.status(409).json({
-      ok: false, code: 'VERSION_CONFLICT', version: st.version, state: st.state,
+      ok: false, code: 'VERSION_CONFLICT', version: st.version, state: clientState(st.state),
       msg: '数据已被他人更新，已为你载入最新版本，请重试刚才的操作',
     });
   }
@@ -510,8 +588,17 @@ app.post('/api/ding/test', requireAuth, async (req, res) => {
   res.json(r.ok ? { ok: true, key: r.key } : { ok: false, msg: r.reason });
 });
 
-app.post('/api/ding/refresh', requireAuth, async (req, res) => {
-  if (!adminOnly(req, res)) return;
+/* 钉钉名册/角色/建号同步。
+   手动按钮与每日定时任务共用这一份实现；internal=true 时由服务内部调用，不做管理员校验。 */
+let _dingRefreshRunning = false;
+async function handleDingRefresh(req, res, internal) {
+  if (!internal && !adminOnly(req, res)) return;
+  if (_dingRefreshRunning) {
+    if (internal) return;
+    return res.status(409).json({ ok: false, msg: '钉钉同步正在进行，请稍后再试' });
+  }
+  _dingRefreshRunning = true;
+  try {
   try {
     const out = await ding.fetchAllPeople();
     const now = new Date().toISOString();
@@ -579,7 +666,11 @@ app.post('/api/ding/refresh', requireAuth, async (req, res) => {
     log(req.actor.id, 'ding.refresh.fail', e.message);
     res.status(500).json({ ok: false, msg: e.message });
   }
-});
+  } finally {
+    _dingRefreshRunning = false;
+  }
+}
+app.post('/api/ding/refresh', requireAuth, (req, res) => handleDingRefresh(req, res, false));
 
 /* ---- 从钉钉同步「新门店」：钉钉里建了部门（名字以「店」结尾）→ 平台里补一家店 ----
    2026-12-11：以前只能「同步人员」，新门店得手工在部门页建。
@@ -891,7 +982,7 @@ app.get('/api/stats/records', requireAuth, (req, res) => {
     if (mine && mine.indexOf(r.storeId) < 0) return;
     if (sIdx[r.storeId] === undefined) { sIdx[r.storeId] = sList.length; sList.push(r.storeId); }
     if (tIdx[r.taskId] === undefined) { tIdx[r.taskId] = tList.length; tList.push(r.taskId); }
-    rows.push([sIdx[r.storeId], tIdx[r.taskId], r.periodKey || '', r.late ? 1 : 0, r.doneAt || '']);
+    rows.push([sIdx[r.storeId], tIdx[r.taskId], r.periodKey || '', r.late ? 1 : 0, r.doneAt || '', Array.isArray(r.verdicts) ? r.verdicts : []]);
   });
   res.json({ ok: true, days: days, from: fromKey, s: sList, t: tList, rows: rows });
 });
@@ -918,17 +1009,22 @@ app.get('/api/store/audit', requireAuth, (req, res) => {
 });
 
 /* ---------------- 改密码 ---------------- */
-app.post('/api/change-password', requireAuth, (req, res) => {
+app.post('/api/change-password', requireAuth, async (req, res) => {
   const { oldPwd, newPwd } = req.body || {};
   if (!newPwd || String(newPwd).length < 6) return res.status(400).json({ ok: false, msg: '新密码至少 6 位' });
   const row = findUserByAccount(req.actor.account, req.actor.type);
   if (!row) return res.status(404).json({ ok: false, msg: '账号不存在' });
-  if (oldPwd !== undefined && !bcrypt.compareSync(String(oldPwd), row.pwd_hash)) {
-    return res.status(401).json({ ok: false, msg: '原密码错误' });
-  }
-  setPassword(req.actor.id, String(newPwd));
-  log(req.actor.id, 'pwd.change', '');
-  res.json({ ok: true, msg: '密码已修改' });
+  let ok = false;
+  try {
+    if (oldPwd) ok = await verifyPassword(String(oldPwd), row.pwd_hash);
+  } catch (e) { ok = false; }
+  if (!ok) return res.status(401).json({ ok: false, msg: '原密码错误' });
+  /* 必须写回找到的那条账号行：staff 在门店部门时 actor.id 是店号（STxx），不是本人 */
+  setPassword(row.id, String(newPwd));
+  /* F4：旧 token 全部失效；本次操作返回一枚新 token，保证当前登录仍然有效。 */
+  const token = sign({ id: row.id, type: row.type }, { du: req.actor.du });
+  log(row.id, 'pwd.change', '');
+  res.json({ ok: true, msg: '密码已修改', token });
 });
 
 /* ---------------- 图片上传 ---------------- */
@@ -1236,11 +1332,12 @@ function syncContact(state, type, row) {
 
 /** 新增 / 编辑 / 删除账号；返回 { ok, code, msg, version, state } */
 function saveAccount(actor, kind, mode, id, patch) {
-  const type = kind === 'hq' ? 'hq' : 'store';
+  if (kind !== 'store') return { ok: false, code: 410, msg: '旧总部账号维护已停用，请到人员页维护人员账号' };
+  const type = 'store';
   const st = getState();
   if (!st) return { ok: false, code: 500, msg: '数据未初始化' };
   const state = st.state;
-  const box = type === 'store' ? state.stores : state.hq;
+  const box = state.stores;
   patch = patch || {};
 
   /* ---- 删除 ---- */
@@ -1296,7 +1393,7 @@ function saveAccount(actor, kind, mode, id, patch) {
         db.prepare('UPDATE users SET account = ?, name = ?, enabled = ?, profile = ? WHERE id = ?')
           .run(account, name, dbEnabled2, JSON.stringify(row), id);
         /* 密码留空 = 不修改，避免「编辑门店信息」把密码重置成初始值 */
-        if (pwdPlain) db.prepare('UPDATE users SET pwd_hash = ? WHERE id = ?').run(bcrypt.hashSync(pwdPlain, 10), id);
+        if (pwdPlain) setPassword(id, pwdPlain);
       } else {
         /* 历史遗留：state 里有、users 里没有 → 顺手补建，否则永远登不进 */
         db.prepare('INSERT OR REPLACE INTO users (id,type,account,pwd_hash,name,enabled,profile) VALUES (?,?,?,?,?,?,?)')
@@ -1333,15 +1430,13 @@ app.post('/api/admin/store', requireAuth, (req, res) => {
   const { mode, id, patch } = req.body || {};
   const r = saveAccount(req.actor, 'store', mode, id, patch);
   if (!r.ok) return res.status(r.code).json(r);
-  res.json({ ok: true, id: r.id, version: r.version, state: r.state });
+  res.json({ ok: true, id: r.id, version: r.version, state: clientState(r.state) });
 });
 
+/* 2026-12-21 Plan02：旧总部名单退役。账号维护统一走 /api/admin/people，不再写 state.hq。 */
 app.post('/api/admin/hq', requireAuth, (req, res) => {
   if (!req.actor.isAdmin) return res.status(403).json({ ok: false, msg: '没有管理员权限' });
-  const { mode, id, patch } = req.body || {};
-  const r = saveAccount(req.actor, 'hq', mode, id, patch);
-  if (!r.ok) return res.status(r.code).json(r);
-  res.json({ ok: true, id: r.id, version: r.version, state: r.state });
+  return res.status(410).json({ ok: false, code: 'DEPRECATED', msg: '旧总部账号维护接口已停用，请到人员页维护人员账号' });
 });
 
 /* 管理员重置密码：换店长时收回旧密码的唯一手段 */
@@ -1490,6 +1585,15 @@ app.post('/api/record/submit', requireAuth, (req, res) => {
           + '；如有异议请联系发布人',
       });
     }
+    if (openV && openV.redoDue) {
+      const redoTs = new Date(openV.redoDue).getTime();
+      if (isFinite(redoTs) && Date.now() > redoTs) {
+        return res.status(400).json({
+          ok: false,
+          msg: '重做已超过 24 小时窗口（截止 ' + new Date(redoTs).toLocaleString('zh-CN', { hour12: false }) + '），请联系发布人',
+        });
+      }
+    }
   }
   let rec;
   let resolvedVerdict = null;
@@ -1555,8 +1659,9 @@ app.post('/api/record/revoke', requireAuth, (req, res) => {
   const target = (state.records || []).find(
     (r) => r.taskId === taskId && r.storeId === req.actor.id && r.periodKey === String(periodKey)
   );
-  if (target && (target.verdicts || []).some((v) => !v.resolvedAt)) {
-    return res.status(400).json({ ok: false, msg: '这一期已被判定，不能撤销提交；请直接重新提交整改内容' });
+  if (target && Array.isArray(target.verdicts) && target.verdicts.length > 0) {
+    /* 判定次数必须永久留档：不仅未结案判定要拦，已整改结案的记录也不能靠撤销抹掉历史 */
+    return res.status(400).json({ ok: false, msg: '这一期已有判定记录，不能撤销提交；如需修改请直接重新提交' });
   }
   const before = (state.records || []).length;
   state.records = (state.records || []).filter(
@@ -1684,6 +1789,64 @@ app.use(express.static(WEB_DIR, {
 }));
 app.get('/', (req, res) => res.sendFile(path.join(WEB_DIR, 'index.html')));
 
+/* ---------------- 钉钉自动同步：每天 07:30 ----------------
+   DING_AUTO_SYNC=0 可关闭；DING_AUTO_SYNC_AT=HH:MM 可改时间。
+   手动“刷新通讯录”继续可用；两者共用 handleDingRefresh。 */
+function _fakeDingRes() {
+  const r = { statusCode: 200, payload: null };
+  r.status = (code) => { r.statusCode = code; return r; };
+  r.json = (body) => { r.payload = body; return r; };
+  return r;
+}
+async function runDingAutoSyncOnce() {
+  const res = _fakeDingRes();
+  await handleDingRefresh({ actor: { id: 'system' }, body: {} }, res, true);
+  const out = res.payload || {};
+  if (out.ok) {
+    const s = (out.provision && out.provision.stat) || {};
+    const sum = {
+      count: out.count, created: s.created || 0, hqCreated: s.hqCreated || 0,
+      hqUpdated: s.hqUpdated || 0, updated: s.updated || 0,
+      deactivated: (out.offboarded && out.offboarded.changes) || 0,
+    };
+    log('system', 'ding.auto_sync', JSON.stringify(sum));
+    console.log('[cwsj] 钉钉自动同步完成 ' + JSON.stringify(sum));
+  } else {
+    log('system', 'ding.auto_sync.fail', out.msg || '没有返回结果');
+    console.error('[cwsj] 钉钉自动同步失败：' + (out.msg || '没有返回结果'));
+  }
+}
+function startDingAutoSync() {
+  if (String(process.env.DING_AUTO_SYNC || '1') === '0') {
+    console.log('[cwsj] 钉钉自动同步     已关闭（DING_AUTO_SYNC=0）');
+    return;
+  }
+  const rawAt = String(process.env.DING_AUTO_SYNC_AT || '07:30');
+  const m = /^(\d{1,2}):(\d{2})$/.exec(rawAt);
+  let hh = 7, mm = 30;
+  if (m && Number(m[1]) <= 23 && Number(m[2]) <= 59) {
+    hh = Number(m[1]); mm = Number(m[2]);
+  } else {
+    console.warn('[cwsj] DING_AUTO_SYNC_AT 格式不对，改用 07:30');
+  }
+  const schedule = () => {
+    const now = new Date();
+    const next = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm, 0, 0);
+    if (next.getTime() <= now.getTime()) next.setDate(next.getDate() + 1);
+    const delay = next.getTime() - now.getTime();
+    const t = setTimeout(async () => {
+      try { await runDingAutoSyncOnce(); }
+      catch (e) {
+        log('system', 'ding.auto_sync.fail', e.message || String(e));
+        console.error('[cwsj] 钉钉自动同步异常：' + (e.message || e));
+      } finally { schedule(); }
+    }, delay);
+    if (t.unref) t.unref();
+  };
+  console.log(`[cwsj] 钉钉自动同步     每天 ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`);
+  schedule();
+}
+
 /* ---------------- 启动 ---------------- */
 const info = seedIfEmpty();
 app.listen(PORT, process.env.HOST || '0.0.0.0', () => {
@@ -1691,6 +1854,7 @@ app.listen(PORT, process.env.HOST || '0.0.0.0', () => {
   console.log(`[cwsj] 静态前端    ${WEB_DIR}`);
   console.log(`[cwsj] 数据库      ${DB_PATH}`);
   console.log(`[cwsj] 种子导入    ${info.seeded ? `完成（门店 ${info.stores} / 总部 ${info.hq}）` : '已有数据，跳过'}`);
+  startDingAutoSync();
 });
 
 

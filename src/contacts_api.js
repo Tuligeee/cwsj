@@ -28,7 +28,7 @@ function withRetry(mutator, actorId) {
 
 function canEdit(actor) {
   if (!actor) return false;
-  if (actor.isCommittee || actor.isAdmin) return true;
+  if (actor.isCommittee || actor.isAdmin || actor.isHR) return true;
   return actor.type === 'hq' && actor.dept === '人事部';
 }
 

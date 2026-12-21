@@ -12,6 +12,41 @@ const S = require('./db.js');
 const split = require('./split.js');
 const changelog = require('./changelog.js');
 
+/* 2026-12-21 批次1 F5：任务写入的字段白名单。
+   归属/状态/时间戳由服务端确定；客户端只能提交业务字段。
+   dept 由当前 HQ 身份决定；status/stoppedAt 只能走 stop/resume 接口。 */
+const TASK_CREATE_FIELDS = [
+  'id', 'title', 'content', 'cycle', 'time', 'dueNextDay', 'showFrom',
+  'weekday', 'monthDay', 'deadline', 'storeIds', 'priority', 'privacy',
+  'visibleTo', 'lookTiers', 'remindBeforeMin', 'remindOverdue', 'images',
+  'links', 'startDate', 'stopDate',
+];
+const TASK_PATCH_FIELDS = TASK_CREATE_FIELDS.filter((k) => k !== 'id');
+
+function pickFields(src, fields) {
+  const out = {};
+  if (!src || typeof src !== 'object') return out;
+  for (const k of fields) {
+    if (Object.prototype.hasOwnProperty.call(src, k)) out[k] = src[k];
+  }
+  return out;
+}
+
+function sanitizeNewTask(task, actor) {
+  const out = pickFields(task, TASK_CREATE_FIELDS);
+  out.creatorId = actor.id;
+  out.creatorName = actor.name || '';
+  out.dept = actor.dept || '总部';
+  out.createdAt = new Date().toISOString();
+  out.status = 'active';
+  out.stoppedAt = null;
+  return out;
+}
+
+function sanitizeTaskPatch(patch) {
+  return pickFields(patch, TASK_PATCH_FIELDS);
+}
+
 function withRetry(mutator, tries) {
   const max = tries || 5;
   for (let i = 0; i < max; i++) {
@@ -25,7 +60,7 @@ function withRetry(mutator, tries) {
     if (r.ok) {
       try { changelog.commit(_before, state, (out && out.actorId) || 'api'); } catch (e) { console.error('changelog.fail', e.message); }
       try { split.syncToTables(state); } catch (e) { /* 镜像失败不回滚业务保存 */ }
-      try { require('./snapshots').snapshot(state, r.version, actorId, 'API 写入'); } catch (e) {}
+      try { require('./snapshots').snapshot(state, r.version, (out && out.actorId) || 'api', 'API 写入'); } catch (e) {}
       return { ok: true, version: r.version, result: out && out.result };
     }
     if (r.code !== 'VERSION_CONFLICT') return { ok: false, msg: '保存失败' };
@@ -89,7 +124,8 @@ function register(app, requireAuth, log) {
     /* 创建接口不接受覆盖已存在的任务，避免误覆盖（改任务请用 PATCH） */
     const exists = (require('./db.js').getState().state.tasks || []).some(t => t.id === task.id);
     if (exists) return res.status(409).json({ ok: false, msg: '任务 ID 已存在：' + task.id });
-    const r = withRetry(st => upsertTask(st, task, req.actor.id));
+    const clean = sanitizeNewTask(task, req.actor);
+    const r = withRetry(st => upsertTask(st, clean, req.actor.id));
     if (!r.ok) return res.status(400).json({ ok: false, msg: r.msg });
     try { require('./visibility').notifyNewVisible(null, r.result); } catch (e) { console.error('visibility.create', e.message); }
     log(req.actor.id, 'task.upsert', task && task.id);
@@ -98,8 +134,9 @@ function register(app, requireAuth, log) {
 
   app.patch('/api/tasks/:id', requireAuth, hqOnly, ownerOrAdmin, (req, res) => {
     let before = null;
+    const clean = sanitizeTaskPatch((req.body || {}).patch);
     const r = withRetry(st => {
-      const out = patchTask(st, req.params.id, (req.body || {}).patch, req.actor.id);
+      const out = patchTask(st, req.params.id, clean, req.actor.id);
       if (out && out._before) before = out._before;
       return out;
     });
@@ -110,7 +147,11 @@ function register(app, requireAuth, log) {
   });
 
   app.delete('/api/tasks/:id', requireAuth, hqOnly, ownerOrAdmin, (req, res) => {
-    const r = withRetry(st => dropTask(st, req.params.id));
+    const r = withRetry(st => {
+      const out = dropTask(st, req.params.id);
+      if (out && !out.fail) out.actorId = req.actor.id;
+      return out;
+    });
     if (!r.ok) return res.status(400).json({ ok: false, msg: r.msg });
     log(req.actor.id, 'task.delete', req.params.id);
     res.json({ ok: true, version: r.version });
@@ -131,5 +172,5 @@ function register(app, requireAuth, log) {
   });
 }
 
-module.exports = { register, withRetry };
+module.exports = { register, withRetry, sanitizeNewTask, sanitizeTaskPatch, TASK_CREATE_FIELDS, TASK_PATCH_FIELDS };
 

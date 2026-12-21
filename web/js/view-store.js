@@ -12,6 +12,9 @@ const STATUS_META = {
   na: { cls: '', label: '不适用', tag: 'tag-gray', cd: 'cd-normal' }
 };
 const PRIORITY_TIP = { 1: '低', 2: '较低', 3: '一般', 4: '重要', 5: '非常重要' };
+function redoExpired(v) {
+  return !!(v && v.needRedo && v.redoDue && Date.now() > new Date(v.redoDue).getTime());
+}
 
 /* =========================================================
    任务卡片
@@ -91,10 +94,13 @@ function renderTaskCard(item, opts) {
   /* 底部 */
   const firstDue = item.notStarted ? firstDueAfter(t) : null;
   const theVerdict = item.rec ? openVerdict(item.rec) : null;
+  const hasAnyVerdict = !!(item.rec && Array.isArray(item.rec.verdicts) && item.rec.verdicts.length);
   const cd = h('span', { class: 'countdown ' + m.cd },
     theVerdict
       ? (theVerdict.needRedo && theVerdict.redoDue
-        ? ('判定不合格 · 请于 ' + ymdhm(new Date(theVerdict.redoDue)) + ' 前重做并重新提交')
+        ? (redoExpired(theVerdict)
+          ? ('重做已超时（截止 ' + ymdhm(new Date(theVerdict.redoDue)) + '）')
+          : ('判定不合格 · 请于 ' + ymdhm(new Date(theVerdict.redoDue)) + ' 前重做并重新提交'))
         : '发布人已判定不合格，本次不要求重做')
       : (item.later
         ? (String(t.showFrom || '') + ' 开始显示 · 今日截止 ' + ymdhm(item.due))
@@ -112,14 +118,14 @@ function renderTaskCard(item, opts) {
     if (item.rec) {
       /* 判定已定案（不要求重做，含所有每日任务）→ 本期不再给提交入口：
          每日任务按规则不给重做，其它任务判了"不要求重做"就是结论，也不再开放提交 */
-      if (!theVerdict || theVerdict.needRedo) {
+      if (!theVerdict || (theVerdict.needRedo && !redoExpired(theVerdict))) {
         btns.appendChild(h('button', {
           class: theVerdict ? 'btn btn-sm btn-primary' : 'btn btn-sm',
           onclick: () => openDoneModal(item, opts.onDone)
         }, theVerdict ? '重做并重新提交' : '修改提交'));
       }
-      /* 已被判定的提交不允许撤销（否则一击撤销就能抹掉警告），服务端也会拒绝 */
-      if (!theVerdict) btns.appendChild(h('button', {
+      /* 被判定的提交不允许撤销（否则一击撤销就能抹掉警告）；已结案的历史判定也保留 */
+      if (!theVerdict && !hasAnyVerdict) btns.appendChild(h('button', {
         class: 'btn btn-sm btn-ghost', onclick: () => confirmDialog({
           title: '撤销提交', message: '撤销后该任务回到「未完成」状态，会重新进入逾期/临期统计。确定继续？',
           danger: true, okText: '确定撤销',
@@ -309,6 +315,11 @@ function verdictBar(t, storeId, rec) {
       overdue ? tagNode('已超时未重做', 'tag-red') : null
     ].filter(Boolean));
   }
+  /* 2026-12-21 批次1 P1#5：和服务端 /api/record/verdict 同口径，
+     没有判定权限的人不渲染按钮，避免必然 403。 */
+  if (!me || !isHq()) return null;
+  if (!me.isAdmin && t.creatorId !== me.id && (t.privacy || !me.isCommittee)) return null;
+
   const daily = t.cycle === 'daily';
   /* 2026-11-16：判定动作重新设计——两条不同的处置路径，用颜色和图标区分，
      并补一行后果说明，避免两个灰按钮分不清哪个是「不合格」哪个是「警告」 */
@@ -469,7 +480,10 @@ function openStoreTaskDetail(t, item, opt) {
         row.onclick = (ev) => { if (ev.target.closest('a,img')) return; more.style.display = more.style.display === 'none' ? '' : 'none'; };
         item2.appendChild(row);
         item2.appendChild(more);
-        if (!self) item2.appendChild(verdictBar(t, sid, r.rec));
+        if (!self) {
+          const vb = verdictBar(t, sid, r.rec);
+          if (vb) item2.appendChild(vb);
+        }
       } else {
         item2.appendChild(row);
       }
@@ -677,7 +691,13 @@ function confirmDeleteDemand(d, onDone) {
       h('button', { class: 'btn', onclick: () => inst.close() }, '取消'),
       h('button', {
         class: 'btn btn-danger',
-        onclick: () => { deleteDemandById(d.id); inst.close(); toast('已删除'); onDone && onDone(); }
+        onclick: async () => {
+          try {
+            const ok = await deleteDemandById(d.id);
+            if (ok === false) { toast('当前状态不能删除', 'err'); return; }
+            inst.close(); toast('已删除', 'ok'); onDone && onDone();
+          } catch (err) { toast('删除失败：' + (err && err.message ? err.message : '请重试'), 'err'); }
+        }
       }, '删除')
     ]
   });
@@ -772,7 +792,12 @@ function openConfirmModal(d, onDone) {
     ]),
     footer: [
       h('button', { class: 'btn', onclick: () => inst.close() }, '取消'),
-      h('button', { class: 'btn btn-ok', onclick: () => { confirmDemand(d.id, rating, comment.value.trim()); inst.close(); toast('已确认归档', 'ok'); onDone && onDone(); } }, '确认完成')
+      h('button', { class: 'btn btn-ok', onclick: async () => {
+        try {
+          await confirmDemand(d.id, rating, comment.value.trim());
+          inst.close(); toast('已确认归档', 'ok'); onDone && onDone();
+        } catch (err) { toast('确认失败：' + (err && err.message ? err.message : '请重试'), 'err'); }
+      } }, '确认完成')
     ]
   });
 }
@@ -784,9 +809,12 @@ function openReopenModal(d, onDone) {
     footer: [
       h('button', { class: 'btn', onclick: () => inst.close() }, '取消'),
       h('button', {
-        class: 'btn btn-danger', onclick: () => {
+        class: 'btn btn-danger', onclick: async () => {
           if (!c.value.trim()) { toast('请填写退回原因', 'err'); return; }
-          reopenDemand(d.id, c.value.trim()); inst.close(); toast('已退回，等待重新处理'); onDone && onDone();
+          try {
+            await reopenDemand(d.id, c.value.trim());
+            inst.close(); toast('已退回，等待重新处理', 'ok'); onDone && onDone();
+          } catch (err) { toast('退回失败：' + (err && err.message ? err.message : '请重试'), 'err'); }
         }
       }, '确认退回')
     ]
@@ -1450,6 +1478,7 @@ function openNewDemandModal(onDone, existing) {
   const deptSel = selectNode([{ v: '', t: '不限部门（由管委会决定）' }].concat(state.departments.map(d => ({ v: d, t: d }))), isEdit ? (existing.targetDept || '') : '');
   const images = isEdit && existing.images ? existing.images.slice() : [];
   const links = isEdit && existing.links ? existing.links.slice() : [];
+  let saving = false;
   const inst = openModal({
     title: isEdit ? '修改需求' : '提交新需求',
     sub: isEdit ? '原需求被驳回，修改后将重新进入待评估，管委会会重新审核' : '提交后由管委会成员评估，通过即派发责任人',
@@ -1463,23 +1492,31 @@ function openNewDemandModal(onDone, existing) {
     footer: [
       h('button', { class: 'btn', onclick: () => inst.close() }, '取消'),
       h('button', {
-        class: 'btn btn-primary', onclick: () => {
+        class: 'btn btn-primary', onclick: async () => {
+          if (saving) return;
           if (!title.value.trim()) { toast('请填写需求标题', 'err'); return; }
           if (!desc.value.trim()) { toast('请填写需求描述', 'err'); return; }
           const payload = {
             title: title.value.trim(), desc: desc.value.trim(), targetDept: deptSel.value,
             images: images.slice(), links: links.filter(l => l.url)
           };
-          if (isEdit) {
-            resubmitDemand(existing.id, payload);
-            inst.close();
-            toast('已修改并重新提交，等待管委会重新评估', 'ok');
-          } else {
-            createDemand(payload);
-            inst.close();
-            toast('需求已提交，等待管委会评估', 'ok');
+          saving = true;
+          try {
+            if (isEdit) {
+              await resubmitDemand(existing.id, payload);
+              inst.close();
+              toast('已修改并重新提交，等待管委会重新评估', 'ok');
+            } else {
+              await createDemand(payload);
+              inst.close();
+              toast('需求已提交，等待管委会评估', 'ok');
+            }
+            onDone && onDone();
+          } catch (err) {
+            toast('提交失败：' + (err && err.message ? err.message : '请重试'), 'err');
+          } finally {
+            saving = false;
           }
-          onDone && onDone();
         }
       }, isEdit ? '保存并重新提交' : '提交需求')
     ]
