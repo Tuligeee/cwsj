@@ -1140,10 +1140,24 @@ function storePicker(selected, onChange) {
       所以提交弹窗里 images.slice() 的逻辑不用改。
    ⑤ 面板里同步显示图片列表和实时计数（2026-11-12 二次修：
       原来面板只有拖放区，粘贴进来的图跑到底下弹窗、被面板挡住，用户看不到）。 */
-/* ================= 视频（2026-12-03） =================
+/* ================= 视频（2026-12-03，2026-12-21 支持多个） =================
    图片 + 视频合并在同一个媒体区里：同一排格子，图片在前、视频在后。
-   视频每条提交最多 1 个、60 秒内，上传后由服务端转 720p，前端只负责选片、校验、进度、封面展示。 */
+   每条提交最多 5 个视频、每个 ≤ 200MB / 3 分钟；可一次多选，排队逐个上传，
+   上传后由服务端转 720p，前端只负责选片、校验、进度、封面展示。
+   这些上限必须和 src/server.js 的 MAX_VIDEOS / VIDEO_MAX_SRC / VIDEO_MAX_SEC 保持一致。 */
 const VID_PLAY_SVG = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.2v13.6L19 12z"/></svg>';
+const VIDEO_MAX_COUNT = 5;
+const VIDEO_MAX_SEC = 180;
+const VIDEO_MAX_BYTES = 200 * 1024 * 1024;
+
+function isVideoFile(f) {
+  return /^video\//i.test((f && f.type) || '') || /\.(mp4|mov|m4v|hevc)$/i.test((f && f.name) || '');
+}
+
+/* 时长文案：整分钟显示「3 分钟」，否则显示「90 秒」 */
+function fmtVideoLimit() {
+  return VIDEO_MAX_SEC % 60 === 0 ? (VIDEO_MAX_SEC / 60) + ' 分钟' : VIDEO_MAX_SEC + ' 秒';
+}
 
 function fmtSec(n) {
   const s = Math.max(0, Math.round(Number(n) || 0));
@@ -1282,22 +1296,22 @@ function mediaNode(images, videos) {
 
 function imgUploader(images, onChange, max, videos, onVideos) {
   max = max || 30;
-  const vmax = 1;
+  const vmax = VIDEO_MAX_COUNT;
   const vlist = Array.isArray(videos) ? videos : [];
   const wrap = h('div', { class: 'img-uploader' });
   const pv = h('div', { class: 'img-preview', dataset: { vg: uid('vg') } });
-  const vfile = h('input', { type: 'file', accept: 'video/*', style: { display: 'none' } });
+  const vfile = h('input', { type: 'file', accept: 'video/*', multiple: '', style: { display: 'none' } });
   /* 视频控制条：时长 + 旋转。78px 的格子里塞不下，单独一行反而看得清 */
   const vbar = h('div', { class: 'vid-bar' });
   const pend = [];              /* 图片：{ id, status:'up'|'err', file, blob } */
-  let vpend = null;             /* 视频：{ status:'up'|'err', stage:'check'|'up'|'transcode', pct, file, err } */
+  const vpends = [];            /* 视频待处理队列：{ status:'queued'|'up'|'err', stage, pct, file, err } */
   let panel = null;             /* { list, count } —— 添加面板打开时才有 */
   let seq = 0;
 
   function fire() { try { onChange && onChange(images); } catch (_) {} }
   function vfire() { try { onVideos && onVideos(vlist); } catch (_) {} }
   function full() { return images.length + pend.length >= max; }
-  function vfull() { return vlist.length + (vpend && vpend.status !== 'err' ? 1 : 0) >= vmax; }
+  function vfull() { return vlist.length + vpends.length >= vmax; }
 
   /* 生成缩略图节点（提交弹窗和面板共用同一套，状态天然一致） */
   function tileNodes(withAdd) {
@@ -1359,27 +1373,35 @@ function imgUploader(images, onChange, max, videos, onVideos) {
       }, kids));
     });
 
-    if (vpend) {
-      const stageTxt = vpend.stage === 'transcode' ? '转码中' : (vpend.stage === 'check' ? '检查中' : '上传中');
-      const kids = [h('div', { class: 'vid-pend' }, [
-        h('span', { class: 'vid-pend-t', text: vpend.status === 'err' ? '失败' : stageTxt }),
-        h('span', { class: 'vid-pend-p', text: vpend.status === 'err' ? '' : ((vpend.pct || 0) + '%') })
-      ])];
-      if (vpend.status === 'err') {
+    vpends.forEach(function (it) {
+      const kids = [];
+      if (it.status === 'err') {
         kids.push(h('div', { class: 'img-pv-mask' }, [
-          h('span', { class: 'img-pv-err', text: vpend.err || '上传失败' }),
+          h('span', { class: 'img-pv-err', text: it.err || '上传失败' }),
           h('button', {
             type: 'button', class: 'img-retry',
-            onclick: function (e) { e.stopPropagation(); const f = vpend.file; vpend = null; paint(); addVideo(f); }
+            onclick: function (e) { e.stopPropagation(); it.status = 'queued'; it.stage = 'check'; it.pct = 0; it.err = ''; paint(); pumpVideos(); }
           }, '重试')
+        ]));
+      } else {
+        const stageTxt = it.status === 'queued' ? '排队中'
+          : (it.stage === 'transcode' ? '转码中' : (it.stage === 'check' ? '检查中' : '上传中'));
+        kids.push(h('div', { class: 'vid-pend' }, [
+          h('span', { class: 'vid-pend-t', text: stageTxt }),
+          h('span', { class: 'vid-pend-p', text: it.status === 'queued' ? '' : ((it.pct || 0) + '%') })
         ]));
       }
       kids.push(h('button', {
-        type: 'button', class: 'img-pv-del', title: '删除',
-        onclick: function () { vpend = null; paint(); }
+        type: 'button', class: 'img-pv-del', title: '删除', style: { zIndex: '4' },
+        onclick: function (e) {
+          e.stopPropagation();
+          const k = vpends.indexOf(it); if (k >= 0) vpends.splice(k, 1);
+          paint();
+          if (it.status !== 'up') pumpVideos();
+        }
       }, '×'));
-      out.push(h('div', { class: 'img-pv is-vid' + (vpend.status === 'err' ? ' is-err' : ' is-up') }, kids));
-    }
+      out.push(h('div', { class: 'img-pv is-vid' + (it.status === 'err' ? ' is-err' : ' is-up') }, kids));
+    });
 
     if (withAdd !== false && !full()) {
       out.push(h('button', {
@@ -1392,7 +1414,7 @@ function imgUploader(images, onChange, max, videos, onVideos) {
     }
     if (withAdd !== false && !vfull()) {
       out.push(h('button', {
-        type: 'button', class: 'img-add img-add-vid', title: '添加视频（最多 1 个，60 秒内）',
+        type: 'button', class: 'img-add img-add-vid', title: '添加视频（最多 ' + vmax + ' 个，每个 ' + fmtVideoLimit() + '内）',
         onclick: function () { vfile.click(); }
       }, [
         h('span', { class: 'img-add-plus', html: VID_PLAY_SVG }),
@@ -1409,9 +1431,10 @@ function imgUploader(images, onChange, max, videos, onVideos) {
     /* 视频控制条：只有存在视频时出现 */
     clear(vbar);
     vbar.style.display = vlist.length ? '' : 'none';
-    vlist.forEach(function (v) {
-      if (v.busy) { vbar.appendChild(h('span', { class: 'vid-bar-t', text: '视频旋转中…' })); return; }
-      vbar.appendChild(h('span', { class: 'vid-bar-t', text: '视频 ' + fmtSec(v.duration) }));
+    vlist.forEach(function (v, i) {
+      const tag = vlist.length > 1 ? '视频 ' + (i + 1) + ' ' : '视频 ';
+      if (v.busy) { vbar.appendChild(h('span', { class: 'vid-bar-t', text: tag + '旋转中…' })); return; }
+      vbar.appendChild(h('span', { class: 'vid-bar-t', text: tag + fmtSec(v.duration) }));
       vbar.appendChild(h('button', {
         type: 'button', title: '顺时针转 90°（点两次就是 180°，只改旋转矩阵不损画质）',
         onclick: function (e) { e.stopPropagation(); rotateVideo(v, 90); }
@@ -1474,43 +1497,65 @@ function imgUploader(images, onChange, max, videos, onVideos) {
 
   function retry(it) { it.status = 'up'; queue.push(it); paint(); pump(); }
 
-  /* 视频上传：校验（类型/体积/时长）→ 上传（带进度）→ 服务端转码 → 落进 vlist */
-  async function addVideo(f) {
-    if (!f) return;
-    if (vpend && vpend.status === 'up') { toast('视频还在处理，请等一下', 'err'); return; }
-    if (vlist.length >= vmax) { toast('一条提交只能放 ' + vmax + ' 个视频，先删掉现有的', 'err'); return; }
-    if (!/^video\//i.test(f.type || '') && !/\.(mp4|mov|m4v|hevc)$/i.test(f.name || '')) { toast('请选择视频文件', 'err'); return; }
-    if (f.size > 200 * 1024 * 1024) { toast('视频超过 200MB，请拍短一点', 'err'); return; }
-
-    vpend = { status: 'up', stage: 'check', pct: 0, file: f };
+  /* 视频：校验（类型/体积）→ 进队列（可一次多选）→ 逐个 探时长→上传→转码→落进 vlist。
+     同一时间只跑一个，避免手机上传互相抢带宽、服务端转码排队。 */
+  async function runVideo(it) {
+    it.status = 'up'; it.stage = 'check'; it.pct = 0; it.err = '';
     paint();
-
     let dur = 0;
-    try { dur = await probeVideo(f); } catch (_) {}
-    if (dur > 60.8) {
-      vpend = null; paint();
-      toast('这条视频 ' + fmtSec(dur) + '，超过 60 秒，请重拍', 'err');
+    try { dur = await probeVideo(it.file); } catch (_) {}
+    if (vpends.indexOf(it) < 0) { pumpVideos(); return; }
+    if (dur > VIDEO_MAX_SEC + 0.8) {
+      const k = vpends.indexOf(it); if (k >= 0) vpends.splice(k, 1);
+      paint();
+      toast('这条视频 ' + fmtSec(dur) + '，超过 ' + fmtVideoLimit() + '，请重拍', 'err');
+      pumpVideos();
       return;
     }
-
-    vpend.stage = 'up'; paint();
+    it.stage = 'up'; paint();
     try {
-      const r = await Api.uploadVideo(f, function (p) {
-        if (!vpend) return;
-        vpend.pct = p;
-        if (p >= 100) vpend.stage = 'transcode';
+      const r = await Api.uploadVideo(it.file, function (p) {
+        if (vpends.indexOf(it) < 0) return;
+        it.pct = p;
+        if (p >= 100) it.stage = 'transcode';
         paint();
       });
-      vlist.push({ url: r.url, poster: r.poster, duration: r.duration || dur, size: r.size || f.size });
-      vpend = null;
+      if (vpends.indexOf(it) < 0) return;
+      const k = vpends.indexOf(it); if (k >= 0) vpends.splice(k, 1);
+      vlist.push({ url: r.url, poster: r.poster, duration: r.duration || dur, size: r.size || it.file.size });
       paint(); vfire();
     } catch (e) {
-      if (!vpend) return;
-      vpend.status = 'err';
-      vpend.err = (e && e.message) || '上传失败';
-      vpend.pct = 0;
+      if (vpends.indexOf(it) < 0) return;
+      it.status = 'err';
+      it.err = (e && e.message) || '上传失败';
+      it.pct = 0;
       paint();
+    } finally {
+      pumpVideos();
     }
+  }
+
+  function pumpVideos() {
+    if (vpends.some(function (x) { return x.status === 'up'; })) return;
+    const it = vpends.find(function (x) { return x.status === 'queued'; });
+    if (it) runVideo(it);
+  }
+
+  function addVideos(files) {
+    const list = Array.prototype.slice.call(files || []);
+    let added = 0, over = 0, tooBig = 0, notVideo = 0;
+    list.forEach(function (f) {
+      if (!f) return;
+      if (!isVideoFile(f)) { notVideo++; return; }
+      if (f.size > VIDEO_MAX_BYTES) { tooBig++; return; }
+      if (vfull()) { over++; return; }
+      vpends.push({ status: 'queued', stage: 'check', pct: 0, file: f, err: '' });
+      added++;
+    });
+    if (notVideo) toast('请选择视频文件', 'err');
+    if (tooBig) toast('视频超过 200MB，请拍短一点', 'err');
+    if (over) toast('一条提交最多 ' + vmax + ' 个视频，已加入 ' + added + ' 个', 'err');
+    if (added) { paint(); pumpVideos(); }
   }
 
   /* 旋转：服务端只改旋转矩阵（`-c copy`，不重编码），回来就替换 url/封面。
@@ -1531,7 +1576,7 @@ function imgUploader(images, onChange, max, videos, onVideos) {
 
   async function rotateVideo(v, deg) {
     if (!v || v.busy) return;
-    if (vpend && vpend.status === 'up') { toast('视频还在处理，请等一下', 'err'); return; }
+    if (vpends.some(function (x) { return x.status === 'up'; })) { toast('视频还在处理，请等一下', 'err'); return; }
     v.busy = true; paint();
     try {
       await makeRotator(v)(deg);
@@ -1544,16 +1589,16 @@ function imgUploader(images, onChange, max, videos, onVideos) {
   }
 
   vfile.addEventListener('change', function () {
-    const f = vfile.files && vfile.files[0];
+    const fs = Array.prototype.slice.call(vfile.files || []);
     vfile.value = '';                      /* 允许重选同一个文件 */
-    if (f) addVideo(f);
+    if (fs.length) addVideos(fs);
   });
 
   function enqueue(files) {
     const all = Array.prototype.slice.call(files || []);
-    const vids = all.filter(function (f) { return /^video\//i.test(f.type || '') || /\.(mp4|mov|m4v|hevc)$/i.test(f.name || ''); });
+    const vids = all.filter(isVideoFile);
     const list = all.filter(isImageFile);
-    if (!list.length && vids.length) { addVideo(vids[0]); return; }
+    if (!list.length && vids.length) { addVideos(vids); return; }
     if (!list.length) { toast('只能添加图片或视频文件', 'err'); return; }
     let added = 0;
     list.forEach(function (f) {
@@ -1567,6 +1612,9 @@ function imgUploader(images, onChange, max, videos, onVideos) {
     if (added < list.length) toast('最多 ' + max + ' 张图片，已加入 ' + added + ' 张');
   }
   wrap.__enqueue = enqueue;
+  /* 提交前检查：图片/视频还在上传、排队、转码，或失败未处理时不许提交，
+     否则未完成的视频不会进 videos 数组，点提交就被悄悄丢了。 */
+  wrap.__mediaBusy = function () { return pend.length > 0 || vpends.length > 0; };
 
   /* 拖拽：整个预览区（含「+」）都能接 */
   ['dragenter', 'dragover'].forEach(function (t) {
@@ -1649,7 +1697,7 @@ function imgUploader(images, onChange, max, videos, onVideos) {
   wrap.appendChild(vfile);
   wrap.appendChild(h('div', {
     class: 'img-up-hint',
-    text: '最多 ' + max + ' 张图片 · 可拖入、可 Ctrl+V 粘贴；视频 ' + vmax + ' 个、60 秒内'
+    text: '最多 ' + max + ' 张图片 · 可拖入、可 Ctrl+V 粘贴；视频 ' + vmax + ' 个、每个 ' + fmtVideoLimit() + '内'
   }));
   return wrap;
 }

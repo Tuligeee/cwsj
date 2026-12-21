@@ -180,6 +180,10 @@ function openDoneModal(item, onDone) {
         class: 'btn btn-primary', onclick: async () => {
           const txt = text.value.trim();
           if (!txt) { toast('请填写完成说明', 'err'); return; }
+          if (up.__mediaBusy && up.__mediaBusy()) {
+            toast('还有图片/视频未上传完成或失败，请处理后再提交', 'err');
+            return;
+          }
           try {
             await submitDone(t.id, me.id, item.key, { text: txt, images: images.slice(), links: links.filter(l => l.url), videos: videos.slice() });
             inst.close();

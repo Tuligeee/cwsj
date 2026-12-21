@@ -992,7 +992,10 @@ app.post('/api/upload', requireAuth, (req, res) => {
    服务器只有 2 核 1.6G，转码全局串行 1 个；排队超过 5 个直接让门店稍后再传。 */
 const TMP_DIR = process.env.TMP_DIR || path.resolve(__dirname, '..', 'data', 'tmp');
 const VIDEO_MAX_SRC = 200 * 1024 * 1024;
-const VIDEO_MAX_SEC = 60;
+/* 2026-12-21：60 → 180 秒；每条提交最多 1 → 5 个视频（和 web/js/ui.js 的常量保持一致）。
+   单位时间转码开销约 1/3（60 秒约 20 秒），3 分钟一片约 1 分钟；串行队列上限 5 不动。 */
+const VIDEO_MAX_SEC = 180;
+const VIDEO_MAX_COUNT = 5;
 const FFMPEG = process.env.FFMPEG_BIN || '/usr/bin/ffmpeg';
 const FFPROBE = process.env.FFPROBE_BIN || '/usr/bin/ffprobe';
 if (!fs.existsSync(TMP_DIR)) fs.mkdirSync(TMP_DIR, { recursive: true });
@@ -1428,7 +1431,7 @@ app.post('/api/record/submit', requireAuth, (req, res) => {
 
   /* 2026-11-13：前端 30 张，服务端还写死 6 张 → 门店传 21 张只存 6 张（苏州一店反馈）。对齐到 30。
      2026-11-16：超限不再静默截断——截断会让门店以为交上了（旧版正是如此），改成直接拒绝并说清楚收到几张。 */
-  const MAX_IMAGES = 30, MAX_LINKS = 30, MAX_VIDEOS = 1;
+  const MAX_IMAGES = 30, MAX_LINKS = 30, MAX_VIDEOS = VIDEO_MAX_COUNT;
   if (Array.isArray(images) && images.length > MAX_IMAGES) {
     return res.status(400).json({
       ok: false,
