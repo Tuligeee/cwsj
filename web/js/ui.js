@@ -1142,11 +1142,11 @@ function storePicker(selected, onChange) {
       原来面板只有拖放区，粘贴进来的图跑到底下弹窗、被面板挡住，用户看不到）。 */
 /* ================= 视频（2026-12-03，2026-12-21 支持多个） =================
    图片 + 视频合并在同一个媒体区里：同一排格子，图片在前、视频在后。
-   每条提交最多 5 个视频、每个 ≤ 200MB / 3 分钟；可一次多选，排队逐个上传，
+   每条提交最多 3 个视频、每个 ≤ 200MB / 3 分钟；可一次多选，排队逐个上传，
    上传后由服务端转 720p，前端只负责选片、校验、进度、封面展示。
    这些上限必须和 src/server.js 的 MAX_VIDEOS / VIDEO_MAX_SRC / VIDEO_MAX_SEC 保持一致。 */
 const VID_PLAY_SVG = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.2v13.6L19 12z"/></svg>';
-const VIDEO_MAX_COUNT = 5;
+const VIDEO_MAX_COUNT = 3;
 const VIDEO_MAX_SEC = 180;
 const VIDEO_MAX_BYTES = 200 * 1024 * 1024;
 
