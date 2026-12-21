@@ -11,6 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const _zlib = require('zlib');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 
@@ -53,6 +54,33 @@ app.use((req, res, next) => {
       console.log(`${req.method} ${req.path} ${res.statusCode} ${Date.now() - t0}ms ${req.actor ? req.actor.id : '-'}`);
     }
   });
+  next();
+});
+
+/* 2026-12-21 进系统慢：域名反代不转发 Accept-Encoding，API JSON 一直没压缩，
+   /api/bootstrap 有 3.7MB（9872 条提交记录），手机下载要好几秒。
+   前端给自己的 GET 加 _gzip=1 作为显式开关（反代会转发 query），
+   同时保留 Accept-Encoding 兼容直连 IP；只压 200 的大 JSON，小响应和错误不动。 */
+app.use(function (req, res, next) {
+  if (req.method !== 'GET') return next();
+  const acceptsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+  if (req.query._gzip !== '1' && !acceptsGzip) return next();
+  const json = res.json.bind(res);
+  res.json = function (body) {
+    if (res.statusCode !== 200 || res.getHeader('Content-Encoding')) return json(body);
+    let raw;
+    try { raw = Buffer.from(JSON.stringify(body)); } catch (e) { return json(body); }
+    if (raw.length < 2048) return json(body);
+    _zlib.gzip(raw, { level: 6 }, function (err, out) {
+      if (err || res.headersSent) return json(body);
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Length', String(out.length));
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.end(out);
+    });
+    return res;
+  };
   next();
 });
 
@@ -1751,7 +1779,6 @@ require('../import-module')(app, { requireAuth, getState, saveState, log });
    域名走的是对方反代，它不转发 Accept-Encoding，也不转发 ETag（实测），
    所以 gzip 只能在服务端强制发，缓存只能靠 max-age。这里在内存里压一次并按
    mtime 缓存，不再依赖部署时生成的 .gz 文件（12-14 发版把 .gz 清掉过）。 */
-const _zlib = require('zlib');
 const _gzCache = new Map();
 app.use(function (req, res, next) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return next();

@@ -42,9 +42,13 @@
     if (token) headers.Authorization = 'Bearer ' + token;
     const curStore = localStorage.getItem('cwsj_store_v1');
     if (curStore) headers['X-CWSJ-Store'] = curStore;
+    /* 域名反代不转发 Accept-Encoding，GET 显式要求服务端压缩大 JSON（2026-12-21） */
+    const urlPath = method === 'GET'
+      ? path + (path.indexOf('?') >= 0 ? '&' : '?') + '_gzip=1'
+      : path;
     let res;
     try {
-      res = await fetch(BASE + path, {
+      res = await fetch(BASE + urlPath, {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),

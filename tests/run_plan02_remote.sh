@@ -9,6 +9,7 @@ NODE="/opt/node-v22.14.0-linux-x64/bin/node"
 BASE_DB="${BASE_DB:?BASE_DB required}"
 PORT_BATCH1="${TEST_PORT_BATCH1:-8798}"
 PORT_PLAN02="${TEST_PORT_PLAN02:-8799}"
+PORT_GZIP="${TEST_PORT_GZIP:-8797}"
 
 if [ ! -e "$APP/node_modules" ]; then ln -s /opt/cwsj-stg/node_modules "$APP/node_modules"; fi
 
@@ -69,6 +70,27 @@ run_plan02_http() {
   wait "$SERVER_PID" 2>/dev/null || true
 }
 
+run_gzip_http() {
+  local tag=gzip
+  local db="$ROOT/$tag.db"
+  local data="$ROOT/data-$tag"
+  rm -rf "$data"; mkdir -p "$data"
+  fresh_db "$db"
+  cd "$APP"
+  NOTIFY_OFF=1 DING_AUTO_SYNC=0 HOST=127.0.0.1 PORT="$PORT_GZIP" \
+    DB_PATH="$db" DATA_DIR="$data" WEB_DIR="$APP/web" \
+    "$NODE" src/server.js >"$ROOT/gzip-http.log" 2>&1 &
+  SERVER_PID=$!
+  for i in $(seq 1 50); do
+    if curl -fsS "http://127.0.0.1:$PORT_GZIP/api/health" >/dev/null 2>&1; then break; fi
+    sleep 0.4
+  done
+  BASE_URL="http://127.0.0.1:$PORT_GZIP" DB_PATH="$db" \
+    "$NODE" tests/api_gzip_http.js
+  kill "$SERVER_PID" 2>/dev/null || true
+  wait "$SERVER_PID" 2>/dev/null || true
+}
+
 echo "===== login guard ====="
 "$NODE" "$APP/tests/login-guard.test.js"
 
@@ -103,5 +125,8 @@ run_batch1_http
 
 echo "===== Plan02 HTTP ====="
 run_plan02_http
+
+echo "===== API gzip HTTP ====="
+run_gzip_http
 
 echo "PLAN02_REMOTE_DONE"
