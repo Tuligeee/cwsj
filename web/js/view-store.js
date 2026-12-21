@@ -1539,15 +1539,16 @@ function pageStoreStats() {
     const solo = (state.stores || []).length <= 1;
     const acfg = getAssessCfg();
     const asc = storeAssessScore(c, acfg);
+    const noScore = asc.noData === true;
 
     if (M2()) {
       /* 手机端：结论先行（考核得分 + 排名），其余数字分两组、各一行 */
       body.appendChild(h('div', { class: 'm2-hero' }, [
         h('div', { class: 'mh-top' }, [
           h('span', { class: 'mh-k', text: '考核得分' }),
-          h('span', { class: 'mh-v ' + (asc.pass ? 'ok' : 'bad'), text: asc.pass ? '合格' : '不合格' })
+          h('span', { class: 'mh-v ' + (noScore ? '' : asc.pass ? 'ok' : 'bad'), text: noScore ? '不评分' : asc.pass ? '合格' : '不合格' })
         ]),
-        h('div', { class: 'mh-num' }, [h('b', {}, String(asc.total)), h('span', { text: ' 分' })]),
+        h('div', { class: 'mh-num' }, [h('b', {}, noScore ? '—' : String(asc.total)), h('span', { text: ' 分' })]),
         h('div', { class: 'mh-sub', text: solo ? '本店视角 · 不含其它门店' : ('全区完成率排名 ' + myRank + ' / ' + ov.rows.length) })
       ]));
       body.appendChild(h('div', { class: 'm2-sec', text: '本周期任务' }));
@@ -1563,12 +1564,12 @@ function pageStoreStats() {
       statNode(c.rate.toFixed(1) + '%', '完成率', c.rate >= 90 ? 'ok' : c.rate >= 75 ? 'warn' : 'danger'),
       statNode(c.ontimeRate.toFixed(1) + '%', '按时完成率', c.ontimeRate >= 85 ? 'ok' : c.ontimeRate >= 70 ? 'warn' : 'danger'),
       solo ? null : statNode(myRank + ' / ' + ov.rows.length, '全区完成率排名', myRank <= 2 ? 'ok' : myRank > ov.rows.length - 2 ? 'danger' : 'info'),
-      statNode(asc.total + ' 分', '考核得分（' + (asc.pass ? '≥' + acfg.passLine + ' 合格' : '不合格') + '）', asc.pass ? 'ok' : 'danger')
+      statNode(noScore ? '—' : asc.total + ' 分', noScore ? '考核得分（本期无任务）' : '考核得分（' + (asc.pass ? '≥' + acfg.passLine + ' 合格' : '不合格') + '）', noScore ? 'info' : asc.pass ? 'ok' : 'danger')
     ]));
     body.appendChild(h('div', { class: 'fhint', style: { margin: '-4px 0 4px' },
-      text: '得分 = 基础 ' + asc.basePart + ' + 完成率得分 ' + asc.cScore.toFixed(1) + ' + 按时率得分 ' + asc.oScore.toFixed(1)
-        + ' − 扣分 ' + asc.deduct + '（逾期提交 ' + asc.lateN + ' 次、逾期未交 ' + asc.missN + ' 次'
-        + (asc.warnN ? '、警告 ' + asc.warnN + ' 次' : '') + '）· 规则由管理公司在「考核设置」中配置' }));
+      text: noScore ? '本期没有应完成任务，不评分'
+        : '得分 = 四周期加权分 ' + asc.weighted.toFixed(1) + ' - 警告扣分 ' + asc.warningDeduct.toFixed(1)
+          + ' · 规则由管理公司在「考核设置」中配置' }));
 
     const grid = h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' } });
     grid.appendChild(h('div', { class: 'card' }, [

@@ -11,10 +11,41 @@ let _ri = null;        // 完成记录索引缓存
 
 /* ---------------- 初始化 ---------------- */
 const ASSESS_DEFAULT = {
-  mode: 'ratio', base: 100, completionWeight: 50, ontimeWeight: 30,
-  lateSubmitDeduct: 2, overdueMissDeduct: 5, warnDeduct: 5,
+  mode: 'ratio', base: 100, completionWeight: 60, ontimeWeight: 40,
+  lateSubmitDeduct: 1, overdueMissDeduct: 3, warnDeduct: 5,
+  cycleWeights: { daily: 20, weekly: 20, monthly: 30, once: 30 },
+  cycleMissDeduct: { daily: 1, weekly: 2, monthly: 3, once: 5 },
   demandOverdueDeduct: 5, demandFailDeduct: 10, passLine: 60
 };
+
+function assessNum(v, fallback) {
+  if (v === null || v === undefined || v === '') return fallback;
+  const n = Number(v);
+  return isNaN(n) ? fallback : n;
+}
+
+/** 旧配置没有 cycleWeights：把旧的 50/30/20 结构迁到新口径，保留其他已有参数。 */
+function normalizeAssessCfg(cfg) {
+  const src = cfg || {};
+  const legacy = !src.cycleWeights;
+  const out = Object.assign({}, ASSESS_DEFAULT, src);
+  /* 2026-12-21：阶梯得分已删除，旧配置一律迁到比例折算。 */
+  out.mode = 'ratio';
+  out.cycleWeights = Object.assign({}, ASSESS_DEFAULT.cycleWeights, src.cycleWeights || {});
+  out.cycleMissDeduct = Object.assign({}, ASSESS_DEFAULT.cycleMissDeduct, src.cycleMissDeduct || {});
+  if (legacy) {
+    out.base = 100;
+    out.completionWeight = 60;
+    out.ontimeWeight = 40;
+    out.lateSubmitDeduct = assessNum(src.lateSubmitDeduct, ASSESS_DEFAULT.lateSubmitDeduct);
+    out.warnDeduct = assessNum(src.warnDeduct, ASSESS_DEFAULT.warnDeduct);
+    out.passLine = assessNum(src.passLine, ASSESS_DEFAULT.passLine);
+    out.demandOverdueDeduct = assessNum(src.demandOverdueDeduct, ASSESS_DEFAULT.demandOverdueDeduct);
+    out.demandFailDeduct = assessNum(src.demandFailDeduct, ASSESS_DEFAULT.demandFailDeduct);
+    if (src.overdueMissDeduct != null) out.cycleMissDeduct.monthly = assessNum(src.overdueMissDeduct, out.cycleMissDeduct.monthly);
+  }
+  return out;
+}
 
 function loadState() {
   /* 服务端模式：数据由 Api.bootstrap() 预先取回，挂在 window.__BOOT_STATE */
@@ -50,8 +81,12 @@ function loadState() {
     if (u.enabled === undefined) { u.enabled = true; dirty = true; }
     if (!u.dept) { u.dept = '总部'; dirty = true; }
   });
-  if (!state.assessCfg) { state.assessCfg = Object.assign({}, ASSESS_DEFAULT); dirty = true; }
-  else state.assessCfg = Object.assign({}, ASSESS_DEFAULT, state.assessCfg);
+  if (!state.assessCfg) { state.assessCfg = normalizeAssessCfg(); dirty = true; }
+  else {
+    const legacyAssess = !state.assessCfg.cycleWeights;
+    state.assessCfg = normalizeAssessCfg(state.assessCfg);
+    if (legacyAssess) dirty = true;
+  }
   _ri = null;
   /* 新 state 进来后，历史记录需要重新按需拉取；不能沿用上一次会话的「已加载」标记 */
   clearRecordFetchCaches();
@@ -1189,8 +1224,8 @@ window.__refreshAfterServerWrite = function () { _ri = null; };
 /* =========================================================
    考核设置与得分计算
    ========================================================= */
-function getAssessCfg() { return Object.assign({}, ASSESS_DEFAULT, state.assessCfg || {}); }
-function saveAssessCfg(cfg) { state.assessCfg = Object.assign({}, ASSESS_DEFAULT, cfg); saveState(); }
+function getAssessCfg() { return normalizeAssessCfg(state.assessCfg); }
+function saveAssessCfg(cfg) { state.assessCfg = normalizeAssessCfg(cfg); saveState(); }
 
 /** 门店考核得分（依据考核设置）—— 计算在 util.js 的 assessScore 里，便于单测 */
 function storeAssessScore(c, cfg) {

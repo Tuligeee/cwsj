@@ -13,7 +13,10 @@ function toast(msg, kind) {
 
 /* ---------------- Modal ---------------- */
 let _modalStack = [];
+let _modalSeq = 0;
 function openModal(opt) {
+  const titleId = 'modal-title-' + (++_modalSeq);
+  const previousFocus = document.activeElement;
   const mask = h('div', { class: 'modal-mask' });
   const body = h('div', { class: 'modal-body' });
   if (opt.body) body.appendChild(opt.body);
@@ -21,13 +24,20 @@ function openModal(opt) {
   /* 必须跳过 null/false：调用方常用 `cond ? node : null` 占位，
      直接 appendChild(null) 会抛 TypeError，整个弹窗打不开（通讯录「新增联系人」就是这么挂的） */
   (opt.footer || []).forEach(f => { if (f) foot.appendChild(f); });
-  const box = h('div', { class: 'modal' + (opt.wide ? ' wide' : opt.narrow ? ' narrow' : '') }, [
+  const closeBtn = h('button', {
+    class: 'modal-close', type: 'button', 'aria-label': '关闭', title: '关闭',
+    onclick: () => inst.close()
+  }, [h('span', { html: iconSvg('x', 18), 'aria-hidden': 'true' })]);
+  const box = h('div', {
+    class: 'modal' + (opt.wide ? ' wide' : opt.narrow ? ' narrow' : '') + (opt.className ? ' ' + opt.className : ''),
+    role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId, tabindex: '-1'
+  }, [
     h('div', { class: 'modal-head' }, [
       h('div', {}, [
-        h('h3', { text: opt.title || '' }),
+        h('h3', { id: titleId, text: opt.title || '' }),
         opt.sub ? h('div', { class: 'mh-sub', text: opt.sub }) : null
       ]),
-      h('button', { class: 'modal-close', onclick: () => inst.close(), title: '关闭' }, '×')
+      closeBtn
     ]),
     body,
     (opt.footer && opt.footer.length) ? foot : null
@@ -45,9 +55,25 @@ function openModal(opt) {
       mask.remove();
       if (!_modalStack.length) document.body.style.overflow = '';
       if (_modalStack.length) _modalStack[_modalStack.length - 1].box.style.filter = '';
+      if (previousFocus && previousFocus !== document.body && document.contains(previousFocus) && previousFocus.focus) {
+        previousFocus.focus();
+      }
     },
     setTitle: t => { box.querySelector('h3').textContent = t; }
   };
+  /* 键盘焦点留在当前弹窗内；Escape 由全局监听关闭最上层弹窗。 */
+  box.addEventListener('keydown', function (e) {
+    if (e.key !== 'Tab') return;
+    const items = Array.from(box.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'))
+      .filter(function (el) { return el.offsetParent !== null; });
+    if (!items.length) { e.preventDefault(); box.focus(); return; }
+    const first = items[0], last = items[items.length - 1];
+    if (e.shiftKey && (document.activeElement === first || document.activeElement === box)) {
+      e.preventDefault(); last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault(); first.focus();
+    }
+  });
   /* 2026-11-09：原实现把滤镜加在新弹窗上（反了），叠层时新窗口反而发虚。
      正确做法：压暗下面那一层，新弹窗保持清晰。 */
   if (_modalStack.length) {
@@ -55,6 +81,7 @@ function openModal(opt) {
     mask.classList.add('nested');
   }
   _modalStack.push(inst);
+  setTimeout(function () { if (document.contains(box)) box.focus(); }, 0);
   return inst;
 }
 function closeTopModal() { if (_modalStack.length) _modalStack[_modalStack.length - 1].close(); }

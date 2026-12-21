@@ -381,12 +381,15 @@ function buildSeed() {
     departments: DEPARTMENTS.slice(),
     regions: regions,
     assessCfg: {
-      mode: 'ratio',          // ratio=比例折算  step=阶梯得分
-      base: 100,              // 基础分
-      completionWeight: 50,   // 完成率占分
-      ontimeWeight: 30,       // 按时率占分（剩余 20 分为基础分）
-      lateSubmitDeduct: 2,    // 任务逾期提交（补交）每次扣
-      overdueMissDeduct: 5,   // 任务逾期未交每次扣
+      mode: 'ratio',          // 只保留比例折算
+      base: 100,              // 总分
+      completionWeight: 60,   // 完成率占比
+      ontimeWeight: 40,       // 按时率占比
+      lateSubmitDeduct: 1,    // 任务逾期提交（补交）每次扣
+      overdueMissDeduct: 3,   // 旧字段，兼容旧数据
+      cycleWeights: { daily: 20, weekly: 20, monthly: 30, once: 30 },
+      cycleMissDeduct: { daily: 1, weekly: 2, monthly: 3, once: 5 },
+      warnDeduct: 5,
       demandOverdueDeduct: 5, // 需求处理超期每次扣
       demandFailDeduct: 10,   // 需求被退回重做每次扣
       passLine: 60            // 合格线

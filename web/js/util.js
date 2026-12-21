@@ -286,25 +286,19 @@ function openVerdict(rec) {
 function warnCountOf(rec) {
   return ((rec && rec.verdicts) || []).filter(function (v) { return v.kind === 'warn'; }).length;
 }
-/** 阶梯系数：完成率/按时率 → 折算比例 */
-function stepFactor(p) {
-  if (p >= 95) return 1;
-  if (p >= 90) return 0.9;
-  if (p >= 80) return 0.75;
-  if (p >= 70) return 0.6;
-  return 0.4;
-}
-/** 门店考核得分（纯函数）：c = {rate, ontimeRate, late, missed, warnN} */
+/** 门店考核得分（纯函数）
+    新配置：c.byCycle 存在时按周期加权；旧测试仍走原单层公式。 */
 function assessScore(cfg, c) {
   cfg = cfg || {};
   c = c || {};
+  if (c.byCycle && cfg.cycleWeights) return assessCycleScore(cfg, c);
   const base = Number(cfg.base) || 0;
   const cw = Number(cfg.completionWeight) || 0;
   const ow = Number(cfg.ontimeWeight) || 0;
   const basePart = Math.max(0, base - cw - ow);
   const rate = Number(c.rate) || 0, ontimeRate = Number(c.ontimeRate) || 0;
-  const cScore = cfg.mode === 'step' ? cw * stepFactor(rate) : cw * rate / 100;
-  const oScore = cfg.mode === 'step' ? ow * stepFactor(ontimeRate) : ow * ontimeRate / 100;
+  const cScore = cw * rate / 100;
+  const oScore = ow * ontimeRate / 100;
   const lateN = Number(c.late) || 0;
   const missN = Number(c.missed) || 0;
   const warnN = Number(c.warnN) || 0;
@@ -317,5 +311,55 @@ function assessScore(cfg, c) {
     lateN: lateN, missN: missN, warnN: warnN,
     total: Math.round(Math.max(0, total) * 10) / 10,
     pass: total >= (Number(cfg.passLine) || 0)
+  };
+}
+
+/** 新口径：四个周期各自算分，再按周期权重合成，最后扣警告分。 */
+function assessCycleScore(cfg, c) {
+  const keys = ['daily', 'weekly', 'monthly', 'once'];
+  const cw = Number(cfg.completionWeight) || 0;
+  const ow = Number(cfg.ontimeWeight) || 0;
+  const split = cw + ow;
+  const cycles = {};
+  let num = 0, den = 0;
+  keys.forEach(function (k) {
+    const b = (c.byCycle && c.byCycle[k]) || {};
+    const expected = Number(b.expected) || 0;
+    if (!expected) return;
+    const done = Number(b.done) || 0;
+    const ontime = Number(b.ontime) || 0;
+    const late = Number(b.late) || 0;
+    const missed = Number(b.missed) || 0;
+    const rejected = Number(b.rejected) || 0;
+    const rate = done / expected * 100;
+    const ontimeRate = ontime / expected * 100;
+    const raw = split > 0 ? (cw * (rate / 100) + ow * (ontimeRate / 100)) / split * 100 : 0;
+    const missDeduct = Number(cfg.cycleMissDeduct && cfg.cycleMissDeduct[k] != null
+      ? cfg.cycleMissDeduct[k] : cfg.overdueMissDeduct) || 0;
+    const lateDeduct = Number(cfg.lateSubmitDeduct) || 0;
+    const score = Math.max(0, raw - late * lateDeduct - missed * missDeduct);
+    const weight = Number(cfg.cycleWeights && cfg.cycleWeights[k]) || 0;
+    cycles[k] = {
+      expected: expected, done: done, ontime: ontime, late: late, missed: missed, rejected: rejected,
+      rate: rate, ontimeRate: ontimeRate, raw: raw, score: score, weight: weight,
+      missDeduct: missDeduct, lateDeduct: lateDeduct
+    };
+    if (weight > 0) { num += weight * score; den += weight; }
+  });
+  const warnN = Number(c.warnN) || 0;
+  const warnDeduct = Number(cfg.warnDeduct) || 0;
+  const warningDeduct = warnN * warnDeduct;
+  const weighted = den ? num / den : 0;
+  const total = Math.max(0, weighted - warningDeduct);
+  return {
+    total: Math.round(total * 10) / 10,
+    pass: total >= (Number(cfg.passLine) || 0),
+    noData: den === 0,
+    mode: 'ratio',
+    cycles: cycles, weighted: weighted, denom: den,
+    warnN: warnN, warnDeduct: warnDeduct, warningDeduct: warningDeduct,
+    lateN: keys.reduce(function (a, k) { return a + ((cycles[k] && cycles[k].late) || 0); }, 0),
+    missN: keys.reduce(function (a, k) { return a + ((cycles[k] && cycles[k].missed) || 0); }, 0),
+    basePart: 0, cScore: 0, oScore: 0, deduct: warningDeduct
   };
 }

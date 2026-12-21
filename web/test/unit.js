@@ -103,6 +103,48 @@
     return { ok: ok === true && no === false, detail: ok + '/' + no };
   });
 
+  /* ---------------- 新口径：四周期权重与分档未交扣分 ---------------- */
+  var NCFG = {
+    mode: 'ratio', base: 100, completionWeight: 60, ontimeWeight: 40,
+    lateSubmitDeduct: 1, warnDeduct: 5, passLine: 60,
+    cycleWeights: { daily: 20, weekly: 20, monthly: 30, once: 30 },
+    cycleMissDeduct: { daily: 1, weekly: 2, monthly: 3, once: 5 }
+  };
+  function cyc(e, d, o, l, m, r) {
+    return { expected: e, done: d, ontime: o, late: l, missed: m, rejected: r || 0 };
+  }
+  t('assessScore/cycle', '单周期满分 → 100', function () {
+    var r = assessScore(NCFG, { byCycle: { daily: cyc(10, 10, 10, 0, 0) } });
+    return eq(r.total, 100);
+  });
+  t('assessScore/cycle', '每日未交 1 次扣 1 分', function () {
+    var r = assessScore(NCFG, { byCycle: { daily: cyc(10, 9, 9, 0, 1) } });
+    return eq(r.total, 89);
+  });
+  t('assessScore/cycle', '每日未交 1 次与专项未交 1 次扣分不同', function () {
+    var r = assessScore(NCFG, { byCycle: {
+      daily: cyc(10, 9, 9, 0, 1),
+      once: cyc(2, 1, 1, 0, 1)
+    } });
+    return eq(r.total, 62.6);
+  });
+  t('assessScore/cycle', '警告在总分扣 5 分', function () {
+    var r = assessScore(NCFG, { byCycle: { daily: cyc(10, 10, 10, 0, 0) }, warnN: 1 });
+    return eq(r.total, 95);
+  });
+  t('assessScore/cycle', '待重做不触发未交扣分', function () {
+    var r = assessScore(NCFG, { byCycle: { daily: cyc(10, 8, 8, 0, 0, 2) } });
+    return eq(r.total, 80);
+  });
+  t('assessScore/cycle', '没有任务时返回不评分', function () {
+    var r = assessScore(NCFG, { byCycle: {} });
+    return { ok: r.noData === true && r.total === 0, detail: JSON.stringify({ noData: r.noData, total: r.total }) };
+  });
+  t('assessScore/cycle', '阶梯得分已删除，mode=step 仍按比例算', function () {
+    var r = assessScore(Object.assign({}, NCFG, { mode: 'step' }), { byCycle: { daily: cyc(100, 94, 94, 0, 6) } });
+    return eq(r.total, 88);
+  });
+
   /* ---------------- resolveStartDate：新建才顺延，编辑不动 ----------------
      2026-11-25 社保处理事故回归：每月 20 日的任务在 25 号被编辑保存，
      生效日被推到次月 1 日 → 本月全部门店「不适用」、门店端掉进「待生效」。 */

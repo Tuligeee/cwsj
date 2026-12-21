@@ -132,8 +132,11 @@ function seedIfEmpty() {
       demands: (biz && biz.demands) || [],
       contacts: (biz && biz.contacts) || [],
       assessCfg: (biz && biz.assessCfg) || seed.ASSESS_DEFAULT || {
-        mode: 'ratio', base: 100, completionWeight: 50, ontimeWeight: 30,
-        lateSubmitDeduct: 2, overdueMissDeduct: 5, demandOverdueDeduct: 5, demandFailDeduct: 10, passLine: 60,
+        mode: 'ratio', base: 100, completionWeight: 60, ontimeWeight: 40,
+        lateSubmitDeduct: 1, overdueMissDeduct: 3, warnDeduct: 5,
+        cycleWeights: { daily: 20, weekly: 20, monthly: 30, once: 30 },
+        cycleMissDeduct: { daily: 1, weekly: 2, monthly: 3, once: 5 },
+        demandOverdueDeduct: 5, demandFailDeduct: 10, passLine: 60,
       },
     };
     db.prepare('INSERT OR REPLACE INTO state_doc (id,version,data,updated_by) VALUES (1,1,?,?)')

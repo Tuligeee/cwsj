@@ -1635,11 +1635,11 @@ function pageHqStats() {
     /* 考核规则：拆成可扫的标签，不再是一句 60 字长文 */
     body.appendChild(h('div', { class: 'st-rule' }, [
       h('span', { class: 'st-rule-k', text: '考核口径' }),
-      h('span', { class: 'st-rule-i', text: acfg.mode === 'step' ? '阶梯得分' : '比例折算' }),
-      h('span', { class: 'st-rule-i', text: '基础分 ' + acfg.base }),
+      h('span', { class: 'st-rule-i', text: '比例折算' }),
       h('span', { class: 'st-rule-i', text: '完成率 ' + acfg.completionWeight + ' / 按时率 ' + acfg.ontimeWeight }),
+      h('span', { class: 'st-rule-i', text: '周期权重 ' + [acfg.cycleWeights.daily, acfg.cycleWeights.weekly, acfg.cycleWeights.monthly, acfg.cycleWeights.once].join('/') }),
+      h('span', { class: 'st-rule-i', text: '未交 -' + [acfg.cycleMissDeduct.daily, acfg.cycleMissDeduct.weekly, acfg.cycleMissDeduct.monthly, acfg.cycleMissDeduct.once].join('/') }),
       h('span', { class: 'st-rule-i', text: '逾期提交 -' + acfg.lateSubmitDeduct }),
-      h('span', { class: 'st-rule-i', text: '逾期未交 -' + acfg.overdueMissDeduct }),
       h('span', { class: 'st-rule-i', text: '警告 -' + (acfg.warnDeduct || 0) }),
       h('span', { class: 'st-rule-i', text: '合格线 ' + acfg.passLine })
     ]));
@@ -1727,21 +1727,41 @@ function pageHqStats() {
 
   /** 考核得分明细弹窗 */
   function openScoreDetail(name, sc, cfg) {
+    const labels = { daily: '每日', weekly: '每周', monthly: '每月', once: '专项' };
+    const rows = ['daily', 'weekly', 'monthly', 'once'].map(function (k) {
+      const b = sc.cycles && sc.cycles[k];
+      if (!b) return null;
+      return h('tr', {}, [
+        h('td', {}, labels[k]),
+        h('td', { class: 'num' }, String(b.expected)),
+        h('td', { class: 'num' }, b.rate.toFixed(1) + '%'),
+        h('td', { class: 'num' }, b.ontimeRate.toFixed(1) + '%'),
+        h('td', { class: 'num' }, b.raw.toFixed(1)),
+        h('td', { class: 'num' }, b.late + '×' + b.lateDeduct),
+        h('td', { class: 'num' }, b.missed + '×' + b.missDeduct),
+        h('td', { class: 'num' }, b.score.toFixed(1)),
+        h('td', { class: 'num' }, String(b.weight))
+      ]);
+    }).filter(Boolean);
+    rows.push(
+      h('tr', {}, [h('td', { colspan: '8', style: { fontWeight: '700' } }, '加权得分'), h('td', { class: 'num', style: { fontWeight: '700' } }, sc.weighted.toFixed(1))]),
+      h('tr', {}, [h('td', { colspan: '8' }, '警告 ' + sc.warnN + ' 次 × ' + sc.warnDeduct), h('td', { class: 'num' }, sc.warningDeduct ? '-' + sc.warningDeduct.toFixed(1) : '0.0')]),
+      h('tr', {}, [h('td', { colspan: '8', style: { fontWeight: '700' } }, '总分'), h('td', { class: 'num', style: { fontWeight: '700' } }, sc.total.toFixed(1) + ' 分')])
+    );
     openModal({
-      title: '考核得分明细', sub: name + ' · ' + (cfg.mode === 'step' ? '阶梯得分模式' : '比例折算模式'),
+      title: '考核得分明细', sub: name + ' · 比例折算模式',
+      wide: true,
       body: h('div', {}, [
-        h('table', { class: 'tbl' }, [
-          h('tbody', {}, [
-            h('tr', {}, [h('td', {}, '基础分'), h('td', { class: 'num' }, '+' + sc.basePart.toFixed(1))]),
-            h('tr', {}, [h('td', {}, '完成率得分'), h('td', { class: 'num' }, '+' + sc.cScore.toFixed(1))]),
-            h('tr', {}, [h('td', {}, '按时率得分'), h('td', { class: 'num' }, '+' + sc.oScore.toFixed(1))]),
-            h('tr', {}, [h('td', {}, '逾期提交（补交）' + sc.lateN + ' 次 × ' + cfg.lateSubmitDeduct), h('td', { class: 'num' }, '-' + (sc.lateN * cfg.lateSubmitDeduct).toFixed(1))]),
-            h('tr', {}, [h('td', {}, '逾期未交 ' + sc.missN + ' 次 × ' + cfg.overdueMissDeduct), h('td', { class: 'num' }, '-' + (sc.missN * cfg.overdueMissDeduct).toFixed(1))]),
-            h('tr', {}, [h('td', {}, '标记警告 ' + (sc.warnN || 0) + ' 次 × ' + (cfg.warnDeduct || 0)), h('td', { class: 'num' }, '-' + ((sc.warnN || 0) * (cfg.warnDeduct || 0)).toFixed(1))]),
-            h('tr', {}, [h('td', { style: { fontWeight: '700' } }, '合计'), h('td', { class: 'num', style: { fontWeight: '700' } }, sc.total.toFixed(1) + ' 分')])
-          ])
-        ]),
-        h('div', { class: 'fhint mt10', text: '合格线 ' + cfg.passLine + ' 分；规则可在「⚙ 考核设置」中调整。' })
+        h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' }, [
+          h('thead', {}, h('tr', {}, [
+            h('th', {}, '周期'), h('th', { class: 'num' }, '应完成'), h('th', { class: 'num' }, '完成率'),
+            h('th', { class: 'num' }, '按时率'), h('th', { class: 'num' }, '原始分'),
+            h('th', { class: 'num' }, '逾期提交'), h('th', { class: 'num' }, '逾期未交'),
+            h('th', { class: 'num' }, '周期得分'), h('th', { class: 'num' }, '权重')
+          ])),
+          h('tbody', {}, rows)
+        ])),
+        h('div', { class: 'fhint mt10', text: '总分 = 周期加权分 - 警告扣分；周期分 = 原始分 - 逾期提交/未交扣分。合格线 ' + cfg.passLine + ' 分。' })
       ]),
       footer: [h('button', { class: 'btn', onclick: () => closeTopModal() }, '关闭')]
     });
@@ -1808,7 +1828,7 @@ function pageHqStats() {
     body.appendChild(h('div', { class: 'sub-group' }, [
       h('h4', {}, '管理公司需求处理考核明细'),
       h('div', { class: 'tbl-wrap' }, pt),
-      h('div', { class: 'fhint mt10', text: '平均处理时长 = 责任人接到派发 → 提交处理结果 的平均耗时；「按期完成」以派发时设定的期望完成时间为准；考核得分 = 100 − 超期次数 × ' + getAssessCfg().demandOverdueDeduct + ' − 被退回重做次数 × ' + getAssessCfg().demandFailDeduct + '（规则在「⚙ 考核设置」中配置）。' })
+      h('div', { class: 'fhint mt10', text: '平均处理时长 = 责任人接到派发 → 提交处理结果 的平均耗时；「按期完成」以派发时设定的期望完成时间为准；考核得分 = 100 − 超期次数 × ' + getAssessCfg().demandOverdueDeduct + ' − 被退回重做次数 × ' + getAssessCfg().demandFailDeduct + '（规则在「考核设置」中配置）。' })
     ]));
   }
 
@@ -1863,7 +1883,7 @@ function pageHqStats() {
   const toolBar = h('div', { class: 'row', style: { marginBottom: '12px', flexWrap: 'wrap', gap: '10px', alignItems: 'center' } }, [
     rangeBtn,
     h('span', { style: { flex: '1' } }),
-    h('button', { class: 'btn btn-sm btn-primary', onclick: () => openAssessSettingsModal(paint) }, '⚙ 考核设置'),
+    h('button', { class: 'btn btn-sm btn-primary', onclick: () => openAssessSettingsModal(paint) }, '考核设置'),
     h('button', { class: 'btn btn-sm', onclick: () => { exportDemands(range); } }, '导出需求台账')
   ]);
   paint();
@@ -1876,85 +1896,239 @@ function pageHqStats() {
    ========================================================= */
 function openAssessSettingsModal(onDone) {
   const c = getAssessCfg();
-  let mode = c.mode;
-  const num = (v, min, max, step) => inputNode({ type: 'number', value: v, min: min, max: max, step: step || 1, style: { width: '110px' } });
-  const ref = {
-    base: num(c.base, 0, 1000), completionWeight: num(c.completionWeight, 0, 1000), ontimeWeight: num(c.ontimeWeight, 0, 1000),
-    lateSubmitDeduct: num(c.lateSubmitDeduct, 0, 100, 0.5), overdueMissDeduct: num(c.overdueMissDeduct, 0, 100, 0.5),
-    warnDeduct: num(c.warnDeduct, 0, 100, 0.5),
-    demandOverdueDeduct: num(c.demandOverdueDeduct, 0, 100, 0.5), demandFailDeduct: num(c.demandFailDeduct, 0, 100, 0.5),
-    passLine: num(c.passLine, 0, 1000, 5)
+  let saveBtn = null;
+  const fmt = function (v) {
+    const n = Number(v);
+    return isNaN(n) ? '0' : String(Math.round(n * 10) / 10);
   };
-  const modeRow = h('div', { class: 'radio-cards' });
-  const MODES = [
-    ['ratio', '比例折算', '得分 = 占分 × 实际比率（如完成率 90% 得 50×90% = 45 分）'],
-    ['step', '阶梯得分', '≥95% 得满占分，90~95% 得 90%，80~90% 得 75%，70~80% 得 60%，<70% 得 40%']
+  const num = function (v, min, max, step, label) {
+    return inputNode({
+      type: 'number', value: v, min: min, max: max, step: step || 1,
+      class: 'input assess-input', inputmode: 'decimal', 'aria-label': label
+    });
+  };
+  const ref = {
+    completionWeight: num(c.completionWeight, 0, 100, 1, '完成率占比'),
+    ontimeWeight: num(c.ontimeWeight, 0, 100, 1, '按时率占比'),
+    lateSubmitDeduct: num(c.lateSubmitDeduct, 0, 100, 0.5, '逾期提交每次扣分'),
+    warnDeduct: num(c.warnDeduct, 0, 100, 0.5, '警告每次扣分'),
+    passLine: num(c.passLine, 0, 100, 5, '合格线'),
+    demandOverdueDeduct: num(c.demandOverdueDeduct, 0, 100, 0.5, '处理超期每次扣分'),
+    demandFailDeduct: num(c.demandFailDeduct, 0, 100, 0.5, '被门店退回重做每次扣分'),
+    cycleWeights: {},
+    cycleMiss: {}
+  };
+  const CYCLE_META = [
+    ['daily', CYCLE_LABEL.daily, '每天一次'],
+    ['weekly', CYCLE_LABEL.weekly, '每周一次'],
+    ['monthly', CYCLE_LABEL.monthly, '每月一次'],
+    ['once', CYCLE_LABEL.once, '一次性交付']
   ];
-  function paintMode() {
-    clear(modeRow);
-    MODES.forEach(([v, t, sub]) => modeRow.appendChild(h('div', {
-      class: 'radio-card' + (mode === v ? ' on' : ''), onclick: () => { mode = v; paintMode(); paintFormula(); }
-    }, [h('div', { class: 'rc-t', text: t }), h('div', { class: 'rc-d', text: sub })])));
-  }
-  const formula = h('div', { class: 'done-box', style: { background: 'var(--panel-2)', color: 'var(--text-2)', marginBottom: '14px' } });
-  function paintFormula() {
-    clear(formula);
-    const rest = Math.max(0, Number(ref.base.value || 0) - Number(ref.completionWeight.value || 0) - Number(ref.ontimeWeight.value || 0));
-    formula.appendChild(h('div', { class: 'db-c' }, '门店考核得分 = 基础分 ' + (Number(ref.base.value) || 0) + '（其中完成率占 ' + ref.completionWeight.value
-      + '、按时率占 ' + ref.ontimeWeight.value + '、剩余基础分 ' + rest + '）+ 完成率得分 + 按时率得分 − 逾期提交次数 × '
-      + ref.lateSubmitDeduct.value + ' − 逾期未交次数 × ' + ref.overdueMissDeduct.value
-      + ' − 警告次数 × ' + ref.warnDeduct.value + '；低于合格线 ' + ref.passLine.value + ' 分判定为不合格。'));
-    formula.appendChild(h('div', { class: 'db-c', style: { marginTop: '4px' } }, '需求责任人考核得分 = 100 − 超期处理次数 × ' + ref.demandOverdueDeduct.value + ' − 被门店退回重做次数 × ' + ref.demandFailDeduct.value + '。'));
-  }
-  const inst = openModal({
-    title: '⚙ 考核设置', sub: '配置门店任务考核与需求处理考核的计分规则，保存后立即生效并应用于统计页',
-    wide: true,
-    body: h('div', {}, [
-      fgroup('得分模式', modeRow, null, true),
-      formula,
-      h('div', { class: 'sub-group', style: { margin: '0 0 14px' } }, [
-        h('h4', {}, '门店任务考核'),
-        h('div', { class: 'fgrid c2' }, [
-          fgroup('基础总分', ref.base, null, true),
-          fgroup('合格线（分）', ref.passLine, null, true),
-          fgroup('完成率占分', ref.completionWeight, '从基础总分中划出', true),
-          fgroup('按时率占分', ref.ontimeWeight, '剩余部分为基础分', true),
-          fgroup('逾期提交（补交）每次扣', ref.lateSubmitDeduct, null, true),
-          fgroup('逾期未交每次扣', ref.overdueMissDeduct, null, true),
-          fgroup('标记警告每次扣', ref.warnDeduct, '发布人认定「没做却点了提交」的次数', true)
-        ])
+  CYCLE_META.forEach(function (m) {
+    ref.cycleWeights[m[0]] = num(c.cycleWeights[m[0]], 0, 100, 1, m[1] + '权重');
+    ref.cycleMiss[m[0]] = num(c.cycleMissDeduct[m[0]], 0, 100, 0.5, m[1] + '逾期未交每次扣分');
+  });
+  const field = function (label, control, hint, required) {
+    const id = control.id || uid('assess-field');
+    control.id = id;
+    return h('div', { class: 'assess-field' }, [
+      h('label', { class: 'assess-field-label', for: id }, [
+        label, required ? h('span', { class: 'req' }, '*') : null
       ]),
-      h('div', { class: 'sub-group', style: { margin: '0' } }, [
-        h('h4', {}, '需求处理考核（管理公司责任人）'),
-        h('div', { class: 'fgrid c2' }, [
-          fgroup('处理超期每次扣', ref.demandOverdueDeduct, '超过派发时设定的期望完成时间', true),
-          fgroup('被门店退回重做每次扣', ref.demandFailDeduct, null, true)
-        ])
+      control,
+      hint ? h('div', { class: 'assess-field-hint', text: hint }) : null
+    ]);
+  };
+  const allInputs = function () {
+    return [
+      ref.completionWeight, ref.ontimeWeight, ref.lateSubmitDeduct, ref.warnDeduct, ref.passLine,
+      ref.demandOverdueDeduct, ref.demandFailDeduct
+    ].concat(CYCLE_META.map(function (m) { return ref.cycleWeights[m[0]]; }))
+      .concat(CYCLE_META.map(function (m) { return ref.cycleMiss[m[0]]; }));
+  };
+
+  const cycleGrid = h('div', { class: 'assess-cycle-grid' }, [
+    h('div', { class: 'assess-cycle-head' }, [
+      h('span', { text: '周期' }), h('span', { text: '权重' }), h('span', { text: '未交每次扣' })
+    ])
+  ].concat(CYCLE_META.map(function (m) {
+    return h('div', { class: 'assess-cycle-row' }, [
+      h('div', { class: 'assess-cycle-name' }, [
+        h('span', { class: 'acn', text: m[1] }),
+        h('span', { class: 'acd', text: m[2] })
+      ]),
+      ref.cycleWeights[m[0]],
+      ref.cycleMiss[m[0]]
+    ]);
+  })));
+
+  const bar = h('div', { class: 'assess-bar', 'aria-hidden': 'true' });
+  const legend = h('div', { class: 'assess-legend' });
+  const passLineNum = h('b', { text: fmt(c.passLine) });
+  const summaryMode = h('span', { class: 'assess-side-mode', text: '比例折算' });
+  const summaryLine = h('div', { class: 'assess-side-detail' });
+  const splitStatus = h('span', { class: 'assess-status' });
+  const weightStatus = h('span', { class: 'assess-status' });
+  const footNote = h('span', { class: 'assess-foot-note', 'aria-live': 'polite' }, '保存后立即生效');
+  const demandFormula = h('div', { class: 'fhint' });
+
+  function paintSummary() {
+    const cw = Number(ref.completionWeight.value) || 0;
+    const ow = Number(ref.ontimeWeight.value) || 0;
+    const weights = CYCLE_META.map(function (m) {
+      return Math.max(0, Number(ref.cycleWeights[m[0]].value) || 0);
+    });
+    const totalW = weights.reduce(function (a, b) { return a + b; }, 0);
+    clear(bar);
+    clear(legend);
+    weights.forEach(function (w, i) {
+      const opacity = String(1 - i * 0.16);
+      if (w > 0) {
+        bar.appendChild(h('i', { style: { width: (totalW ? w / totalW * 100 : 0) + '%', opacity: opacity } }));
+      }
+      legend.appendChild(h('div', { class: 'assess-legend-row' }, [
+        h('span', { class: 'assess-legend-dot', style: { opacity: opacity } }),
+        h('span', { text: CYCLE_META[i][1] }),
+        h('b', { text: fmt(w) })
+      ]));
+    });
+    summaryLine.textContent = '周期内：完成率 ' + fmt(cw) + ' / 按时率 ' + fmt(ow);
+    passLineNum.textContent = fmt(ref.passLine.value);
+    demandFormula.textContent = '需求得分 = 100 - 超期次数 × ' + fmt(ref.demandOverdueDeduct.value)
+      + ' - 被退回重做次数 × ' + fmt(ref.demandFailDeduct.value) + '。';
+  }
+
+  function validate() {
+    const empty = allInputs().some(function (el) {
+      return el.value === '' || isNaN(Number(el.value)) || Number(el.value) < 0;
+    });
+    const cw = Number(ref.completionWeight.value) || 0;
+    const ow = Number(ref.ontimeWeight.value) || 0;
+    const split = cw + ow;
+    const totalW = CYCLE_META.reduce(function (a, m) {
+      return a + (Number(ref.cycleWeights[m[0]].value) || 0);
+    }, 0);
+    const splitOk = Math.abs(split - 100) < 0.001;
+    const weightOk = Math.abs(totalW - 100) < 0.001;
+    const valid = !empty && splitOk && weightOk;
+    if (saveBtn) saveBtn.disabled = !valid;
+    splitStatus.textContent = splitOk ? '合计 ' + fmt(split) + ' / 100'
+      : '合计 ' + fmt(split) + ' / 100，' + (split < 100 ? '还差 ' + fmt(100 - split) : '超出 ' + fmt(split - 100));
+    splitStatus.className = 'assess-status ' + (splitOk ? 'ok' : 'bad');
+    weightStatus.textContent = weightOk ? '合计 ' + fmt(totalW) + ' / 100'
+      : '合计 ' + fmt(totalW) + ' / 100，' + (totalW < 100 ? '还差 ' + fmt(100 - totalW) : '超出 ' + fmt(totalW - 100));
+    weightStatus.className = 'assess-status ' + (weightOk ? 'ok' : 'bad');
+    footNote.textContent = empty ? '有字段未填或小于 0'
+      : (!splitOk || !weightOk ? '请让两个占比合计 100，并让周期权重合计 100' : '保存后立即生效');
+    return valid;
+  }
+
+  function save() {
+    if (!validate()) return;
+    const cw = Number(ref.completionWeight.value) || 0;
+    const ow = Number(ref.ontimeWeight.value) || 0;
+    saveAssessCfg({
+      mode: 'ratio', base: 100, completionWeight: cw, ontimeWeight: ow,
+      lateSubmitDeduct: Number(ref.lateSubmitDeduct.value) || 0,
+      overdueMissDeduct: Number(ref.cycleMiss.monthly.value) || 0,
+      warnDeduct: Number(ref.warnDeduct.value) || 0,
+      cycleWeights: {
+        daily: Number(ref.cycleWeights.daily.value) || 0,
+        weekly: Number(ref.cycleWeights.weekly.value) || 0,
+        monthly: Number(ref.cycleWeights.monthly.value) || 0,
+        once: Number(ref.cycleWeights.once.value) || 0
+      },
+      cycleMissDeduct: {
+        daily: Number(ref.cycleMiss.daily.value) || 0,
+        weekly: Number(ref.cycleMiss.weekly.value) || 0,
+        monthly: Number(ref.cycleMiss.monthly.value) || 0,
+        once: Number(ref.cycleMiss.once.value) || 0
+      },
+      demandOverdueDeduct: Number(ref.demandOverdueDeduct.value) || 0,
+      demandFailDeduct: Number(ref.demandFailDeduct.value) || 0,
+      passLine: Number(ref.passLine.value) || 0
+    });
+    inst.close();
+    toast('考核规则已保存', 'ok');
+    onDone && onDone();
+  }
+
+  const aside = h('aside', { class: 'assess-side' }, [
+    h('div', { class: 'assess-side-head' }, [
+      h('span', { class: 'assess-kicker', text: '门店任务考核' }),
+      h('h4', { text: '周期加权' })
+    ]),
+    h('div', { class: 'assess-scale' }, [h('b', { text: '100' }), h('span', { text: '分' })]),
+    h('div', { class: 'assess-passline' }, ['合格线 ', passLineNum, ' 分']),
+    bar,
+    legend,
+    h('div', { class: 'assess-side-line' }, [summaryMode, summaryLine]),
+    h('p', { class: 'assess-side-note', text: '四个周期各自算分，再按权重合成；逾期、未交、警告按规则扣分。' })
+  ]);
+
+  const form = h('div', { class: 'assess-form' }, [
+    h('section', { class: 'assess-section' }, [
+      h('div', { class: 'assess-section-head' }, [
+        h('h4', { text: '完成率与按时率' })
+      ]),
+      h('div', { class: 'assess-two' }, [
+        field('完成率占比', ref.completionWeight, '两者合计 100', true),
+        field('按时率占比', ref.ontimeWeight, '不含基础分', true)
+      ]),
+      h('div', { class: 'assess-status-row', 'aria-live': 'polite' }, [
+        h('span', { text: '周期内占比' }), splitStatus
       ])
     ]),
+    h('section', { class: 'assess-section' }, [
+      h('div', { class: 'assess-section-head' }, [
+        h('h4', { text: '周期权重与未交扣分' }),
+        h('span', { class: 'assess-section-note', text: '没有任务的周期不参与加权' })
+      ]),
+      cycleGrid,
+      h('div', { class: 'assess-status-row', 'aria-live': 'polite' }, [
+        h('span', { text: '权重' }), weightStatus
+      ]),
+      h('div', { class: 'fhint', text: '未结案的不合格/警告不算逾期未交，不触发未交扣分；警告另按次扣总分。' })
+    ]),
+    h('section', { class: 'assess-section' }, [
+      h('div', { class: 'assess-section-head' }, [h('h4', { text: '通用扣分与合格线' })]),
+      h('div', { class: 'assess-global' }, [
+        field('逾期提交每次扣', ref.lateSubmitDeduct, '补交', true),
+        field('警告每次扣', ref.warnDeduct, '没做却点了提交', true),
+        field('合格线', ref.passLine, '分', true)
+      ])
+    ]),
+    h('details', { class: 'assess-demand' }, [
+      h('summary', {}, '需求处理考核（管理公司责任人）'),
+      h('div', { class: 'assess-two' }, [
+        field('处理超期每次扣', ref.demandOverdueDeduct, '超过期望完成时间', true),
+        field('被门店退回重做每次扣', ref.demandFailDeduct, null, true)
+      ]),
+      demandFormula
+    ])
+  ]);
+
+  allInputs().forEach(function (el) {
+    el.addEventListener('input', function () { paintSummary(); validate(); });
+  });
+  saveBtn = h('button', {
+    class: 'btn btn-primary', type: 'button', disabled: true, onclick: save
+  }, '保存规则');
+
+  const inst = openModal({
+    title: '考核设置',
+    sub: '配置门店任务与需求处理的计分规则，保存后立即生效',
+    wide: true,
+    className: 'assess-modal',
+    body: h('div', { class: 'assess-layout' }, [aside, form]),
     footer: [
-      h('button', { class: 'btn', onclick: () => inst.close() }, '取消'),
-      h('button', {
-        class: 'btn btn-primary', onclick: () => {
-          const base = Number(ref.base.value) || 0;
-          const cw = Number(ref.completionWeight.value) || 0;
-          const ow = Number(ref.ontimeWeight.value) || 0;
-          if (cw + ow > base) { toast('完成率占分 + 按时率占分 不能超过基础总分', 'err'); return; }
-          saveAssessCfg({
-            mode: mode, base: base, completionWeight: cw, ontimeWeight: ow,
-            lateSubmitDeduct: Number(ref.lateSubmitDeduct.value) || 0,
-            overdueMissDeduct: Number(ref.overdueMissDeduct.value) || 0,
-            warnDeduct: Number(ref.warnDeduct.value) || 0,
-            demandOverdueDeduct: Number(ref.demandOverdueDeduct.value) || 0,
-            demandFailDeduct: Number(ref.demandFailDeduct.value) || 0,
-            passLine: Number(ref.passLine.value) || 0
-          });
-          inst.close(); toast('考核规则已保存', 'ok'); onDone && onDone();
-        }
-      }, '保存规则')
+      footNote,
+      h('button', { class: 'btn', type: 'button', onclick: () => inst.close() }, '取消'),
+      saveBtn
     ]
   });
-  paintMode(); paintFormula();
+  paintSummary();
+  validate();
 }
 
 /* =========================================================
