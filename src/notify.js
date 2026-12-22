@@ -15,6 +15,7 @@ const S = require(path.join(__dirname, 'db.js'));
 const db = S.db;
 const ding = require('./ding.js');
 const hqRoster = require('./hq_roster.js');
+const periods = require('./periods.js');
 
 /* 2026-11-11 换域名：优先读环境变量 CWSJ_LINK（systemd 里配），默认走新域名 */
 const LINK_BASE = (process.env.CWSJ_LINK || 'https://mancado.cn/cwsj/').replace(/\/?$/, '/');
@@ -326,9 +327,11 @@ function build(now) {
       const recipient = storeRecipient(task, storeId);
       if (!recipient) return;
       const staff = recipient.ding;
-      /* 本期是否已生效：到期日早于生效日 → 本期不适用，不发临期/逾期/催办 */
-      const startTs = task.startDate ? atTime(new Date(task.startDate + 'T00:00:00'), '00:00').getTime() : 0;
-      const occActive = occ.due.getTime() >= startTs;
+      /* 本期是否在任务生效区间内（2026-12-22：与前端 taskActiveOn 对齐，
+         到期日早于生效日或晚于结束日 23:59 → 本期不适用，不发临期/逾期/催办） */
+      const occActive = periods.isOccurrenceActive(task, occ.due, occ.key);
+      const pastStop = task.cycle !== 'once' && task.stopDate
+        && occ.due.getTime() > periods.dateEndMs(task.stopDate);
       const base = {
         to: { id: recipient.id, name: recipient.name || store.mgr || store.name, ding: staff },
         store: store.name, task: task.title,
@@ -345,7 +348,7 @@ function build(now) {
           const from = new Date(now.getFullYear(), now.getMonth(), now.getDate(), Number(p[0]) || 0, Number(p[1]) || 0, 0, 0);
           return now.getTime() < from.getTime();
         })();
-        if (isFresh && !notYetShown) {
+        if (isFresh && !notYetShown && !pastStop) {
           const firstDue = occActive ? occ.due : firstDueAfter(task, now);
           push(Object.assign({}, base, {
             key: 'A1|' + task.id + '|' + storeId + '|' + (task.createdAt || task.startDate),

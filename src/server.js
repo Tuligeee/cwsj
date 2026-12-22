@@ -25,6 +25,7 @@ const dingRoles = require('./ding_roles');
 const loginGuard = require('./login_guard');
 const passwordVerify = require('./password_verify');
 const hqRoster = require('./hq_roster');
+const periods = require('./periods');
 
 /* 账号体系升级（2026-11-30）：users 加 staff 类型、建 dept 表、ding_people 补列。
    幂等，跑第二遍不改任何东西。放在这里＝进程启动即完成，不需要手工迁移脚本。 */
@@ -1547,6 +1548,13 @@ app.post('/api/record/submit', requireAuth, (req, res) => {
     }
     if (task.cycle === 'daily' && task.dueNextDay && _pd && _pd.getTime() < startTs) {
       return res.status(400).json({ ok: false, msg: '该任务本期尚未生效（' + task.startDate + ' 起执行），暂不能提交' });
+    }
+  }
+  /* 已结束（结束日期早于本期到期日）→ 不允许提交，与前端任务列表/提醒保持一致 */
+  if (task.cycle !== 'once' && task.stopDate) {
+    const stopTs = periods.dateEndMs(task.stopDate);
+    if (Number.isFinite(stopTs) && due.getTime() > stopTs) {
+      return res.status(400).json({ ok: false, msg: '该任务已结束（结束日期 ' + task.stopDate + '），不能再提交' });
     }
   }
   const nowIso = new Date().toISOString();
