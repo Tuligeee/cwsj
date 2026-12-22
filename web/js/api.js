@@ -6,7 +6,7 @@
      3. 登录 / bootstrap / 保存
    设计要点：
      · saveState 做 400ms 防抖 + 串行队列，避免一次操作触发多次写
-     · 版本冲突（409）不静默吞掉，明确提示用户刷新，绝不假装保存成功
+     · 版本冲突（409）不静默吞掉，明确提示用户并载入最新数据，绝不用旧快照覆盖
    ========================================================= */
 (function (global) {
   'use strict';
@@ -268,14 +268,15 @@
           return;
         }
         if (e.code === 'VERSION_CONFLICT') {
-          /* 后写覆盖（LWW）：不拦截、不刷新，拿服务端最新版本号直接重发，
-             本次提交覆盖他人改动；历史可在「数据快照 → 最近改动」里查与还原。 */
-          if (retry < 3) {
-            version = e.version || version;
-            await new Promise((r) => setTimeout(r, 120));
-            return Api._flush(snapshot, retry + 1);
+          /* 2026-12-22 审计：冲突不再拿旧快照 LWW 覆盖；以服务端最新 state 为准并提示用户重做。
+             否则两人同时编辑时，后保存者会静默覆盖先保存者的改动。 */
+          if (e.state) {
+            Api.applyServerState({ version: e.version, state: e.state });
+            if (typeof go === 'function' && typeof currentRoute !== 'undefined') {
+              try { go(currentRoute, true); } catch (_) {}
+            }
           }
-          toast('保存失败：多次冲突（数据仍在本页，请重试）', 'err');
+          toast('数据已被他人更新，已载入最新版本，请重新操作刚才的修改', 'err');
           return;
         }
         if (retry < 2) {

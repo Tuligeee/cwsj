@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS notify_cfg (
 );
 `);
 
+/* 2026-12-22 审计：进程重启后，上次发送中被中断的 sending 行回到 pending，避免永久卡住。 */
+try { db.prepare("UPDATE notify_log SET status='pending' WHERE status='sending'").run(); } catch (e) {}
+
 /* ---------- 配置 ---------- */
 function cfg() {
   /* 硬闸：测试环境设 NOTIFY_OFF=1，任何情况下都不发钉钉 */
@@ -172,7 +175,8 @@ function identityOfRow(r) {
 
 function lookTiersOf(task) {
   const t = Array.isArray(task && task.lookTiers) ? task.lookTiers.filter(Boolean) : [];
-  return t.length ? t : ['店长', '管理组', '技术主管', '技术经理'];
+  /* 老任务没有 lookTiers = 全部门店身份可见（与 privacy.LEGACY_TIERS 一致）。 */
+  return t.length ? t : ['店长', '管理组', '技术主管', '技术经理', '技术员', '店员'];
 }
 
 function storeRecipient(task, storeId) {
@@ -210,7 +214,7 @@ function inQuietHours(now) {
 function sentToday(personId) {
   const d0 = new Date(); d0.setHours(0, 0, 0, 0);
   const r = db.prepare(
-    "SELECT COUNT(*) c FROM notify_log WHERE person_id = ? AND status = 'sent' AND created_at >= ?"
+    "SELECT COUNT(*) c FROM notify_log WHERE person_id = ? AND status = 'sent' AND scenario <> 'A5' AND created_at >= ?"
   ).get(personId, d0.toISOString());
   return r.c;
 }
@@ -225,8 +229,12 @@ const SCEN_CN = {
   TEST: '系统测试', VERIFY: '验证消息'
 };
 
-function releaseDeferred() {
-  const rows = db.prepare("SELECT * FROM notify_log WHERE status = 'deferred' ORDER BY created_at").all();
+function releaseDeferred(now) {
+  /* created_at 为 ISO UTC；用本地日期比较。每日上限产生的 deferred 只在次日放行。 */
+  const d = now || new Date();
+  const dayStartIso = new Date(d.getFullYear(), d.getMonth(), d.getDate()).toISOString();
+  const rows = db.prepare("SELECT * FROM notify_log WHERE status = 'deferred' ORDER BY created_at").all()
+    .filter((r) => !(String(r.reason || '').indexOf('超出每日上限') === 0 && String(r.created_at || '') >= dayStartIso));
   if (!rows.length) return { digests: 0, singles: 0, merged: 0 };
   const byPerson = {};
   rows.forEach(r => { (byPerson[r.person_id] = byPerson[r.person_id] || []).push(r); });
@@ -275,13 +283,15 @@ function releaseDeferred() {
 }
 
 /* ---------- A1 起点 与 首次有效到期日 ---------- */
-function a1SinceIso() {
+function a1SinceIso(write) {
   const r = db.prepare("SELECT v FROM notify_cfg WHERE k = 'a1_since'").get();
   if (r && r.v) return r.v;
   const nowIso = new Date().toISOString();
-  try {
-    db.prepare("INSERT INTO notify_cfg (k, v) VALUES ('a1_since', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(nowIso);
-  } catch (e) {}
+  if (write !== false) {
+    try {
+      db.prepare("INSERT INTO notify_cfg (k, v) VALUES ('a1_since', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(nowIso);
+    } catch (e) {}
+  }
   return nowIso;
 }
 function firstDueAfter(task, from) {
@@ -297,10 +307,10 @@ function firstDueAfter(task, from) {
 }
 
 /* ---------- 生成候选 ---------- */
-function build(now) {
+function build(now, opts) {
   const state = S.getState().state;
   /* 首次运行（从未发过新任务通知）时不补发历史任务，避免上线瞬间刷屏 */
-  const a1Since = a1SinceIso();
+  const a1Since = a1SinceIso(!(opts && opts.noWrite === true));
   /* 原实现用「日志里有没有 A1」当闸门；A1 只有发出去才写日志 → 永远为真 → A1 永不发送。
      现改为持久化时间点 a1_since：只对之后新建的任务发新任务通知。 */
   const out = [];
@@ -312,16 +322,29 @@ function build(now) {
 
   /* ---- A 组：任务 ---- */
   (state.tasks || []).filter(t => t.status === 'active').forEach(task => {
-    const occ = occurrence(task, now);
-    const beforeMs = (Number(task.remindBeforeMin) || 0) * 60000;
-    const remindAt = new Date(occ.due.getTime() - beforeMs);
-    const dueText = fmt(occ.due);
+    /* 2026-12-22 审计：每日任务跨期后，上一期逾期也要能发 A3/A4。
+       current occurrence 之外，额外枚举「上一自然日期次」；dueNextDay 的上一期
+       正好在今天 time 截止，normal daily 的上一期在昨天 time 截止。 */
+    const occs = [occurrence(task, now)];
+    if (task.cycle === 'daily') {
+      const t0 = startOfDay(now);
+      const prevDue = atTime(addDays(t0, -1), task.time);
+      if (now.getTime() > prevDue.getTime() + 60000) {
+        occs.push({ key: ymd(addDays(t0, -1)), due: prevDue });
+      }
+    }
+    occs.forEach((occ, occIdx) => {
+      const isPrev = occIdx > 0;
+      const beforeMs = (Number(task.remindBeforeMin) || 0) * 60000;
+      const remindAt = new Date(occ.due.getTime() - beforeMs);
+      const dueText = fmt(occ.due);
 
-    (task.storeIds || []).forEach(storeId => {
+      (task.storeIds || []).forEach(storeId => {
       const store = (state.stores || []).find(s => s.id === storeId);
       if (!store) return;
-      /* 期间键与前端一致（daily=日期 / weekly=yyyy-Www / monthly=yyyy-MM / once='once'） */
-      const occPk = periodKeyOf(task, occ.due);
+      /* 期间键与前端一致（daily=日期 / weekly=yyyy-Www / monthly=yyyy-MM / once='once'）。
+         daily 必须用 occ.key：dueNextDay 的 due 是次日，直接用 due 会多算一天。 */
+      const occPk = task.cycle === 'daily' ? occ.key : periodKeyOf(task, occ.due);
       const rec = records.find(r => r.taskId === task.id && r.storeId === storeId && r.periodKey === occPk);
       /* 2026-12-14：收件人跟着任务的「可见身份」走 —— 只提醒看得见这条任务的人 */
       const recipient = storeRecipient(task, storeId);
@@ -348,7 +371,7 @@ function build(now) {
           const from = new Date(now.getFullYear(), now.getMonth(), now.getDate(), Number(p[0]) || 0, Number(p[1]) || 0, 0, 0);
           return now.getTime() < from.getTime();
         })();
-        if (isFresh && !notYetShown && !pastStop) {
+        if (!isPrev && isFresh && !notYetShown && !pastStop) {
           const firstDue = occActive ? occ.due : firstDueAfter(task, now);
           push(Object.assign({}, base, {
             key: 'A1|' + task.id + '|' + storeId + '|' + (task.createdAt || task.startDate),
@@ -389,10 +412,12 @@ function build(now) {
               '- 当前状态：逾期未提交', '',
               '[立即补交](' + taskLink(task.id) + ')'].join('\n'),
           }));
-          /* A4 逾期后每日催办 */
+          /* A4 逾期后每日催办：一般从逾期次日开始，避免与 A3 首次逾期同一天重复；
+             dueNextDay 的上一期今天 06:00 才截止，允许当天 09:00 补一条催办（否则永远没有 A4）。 */
           if (task.remindOverdue !== false) {
             const nine = atTime(startOfDay(now), '09:00');
-            if (now >= nine) {
+            if (now >= nine && (ymd(now) > ymd(occ.due)
+              || (isPrev && task.cycle === 'daily' && task.dueNextDay))) {
               const days = Math.max(1, Math.round((startOfDay(now) - startOfDay(occ.due)) / 86400000));
               push(Object.assign({}, base, {
                 key: 'A4|' + task.id + '|' + storeId + '|' + occ.key + '|' + ymd(now),
@@ -419,6 +444,10 @@ function build(now) {
               scenario: 'A5', entityId: task.id,
               to: { id: task.creatorId, name: creator ? creator.name : '创建人', ding: cd },
               title: '门店已提交任务',
+              a5Store: store.name,
+              a5By: rec.by || store.mgr || '—',
+              a5At: fmt(new Date(rec.doneAt)),
+              a5Day: ymd(new Date(rec.doneAt)),
               body: ['**门店已提交任务**', '',
                 '- 任务：' + task.title,
                 '- 门店：' + store.name,
@@ -476,6 +505,7 @@ function build(now) {
           }
         }
       }
+    });
     });
   });
 
@@ -638,6 +668,42 @@ function build(now) {
     }
   });
 
+  /* A5 汇总：同一任务/发布人/自然日合并为一条，避免 20 家门店提交把每日上限打满。
+     明细（门店、提交人、时间）保留在汇总正文里；单条时沿用原内容。 */
+  {
+    const rest = [];
+    const groups = new Map();
+    out.forEach((c) => {
+      if (c.scenario !== 'A5') { rest.push(c); return; }
+      const day = c.a5Day || ymd(now);
+      const gk = c.to.id + '|' + c.entityId + '|' + day;
+      if (!groups.has(gk)) groups.set(gk, { day, list: [] });
+      groups.get(gk).list.push(c);
+    });
+    const merged = [];
+    groups.forEach((g) => {
+      const arr = g.list.slice().sort((a, b) => String(a.a5At).localeCompare(String(b.a5At)));
+      const first = arr[0];
+      let item;
+      if (arr.length === 1) {
+        item = Object.assign({}, first, { key: 'A5|' + first.entityId + '|' + first.to.id + '|' + g.day });
+      } else {
+        const lines = ['**门店已提交任务（' + arr.length + ' 家）**', '', '- 任务：' + first.task];
+        arr.forEach((x) => lines.push('- ' + (x.a5Store || x.store || '门店') + '：' + (x.a5By || '—') + ' · ' + (x.a5At || '')));
+        lines.push('', '[查看进度明细](' + taskLink(first.entityId) + ')');
+        item = Object.assign({}, first, {
+          key: 'A5|' + first.entityId + '|' + first.to.id + '|' + g.day,
+          title: '门店已提交任务（' + arr.length + ' 家）',
+          body: lines.join('\n'),
+        });
+      }
+      merged.push(item);
+    });
+    out.length = 0;
+    rest.forEach((c) => out.push(c));
+    merged.forEach((c) => out.push(c));
+  }
+
   /* 统一格式：【品牌】+ 一句话标题（同一行）→ 空行 → 分点 → 链接
      用户 2026-10-30 定的开头样式 */
   out.forEach(item => {
@@ -664,7 +730,7 @@ function scan(opts) {
      同一人 1 条：原样补发；≥2 条：合成一条「昨晚有 N 条提醒」汇总（用户 2026-11-01 定） */
   let digestInfo = null;
   if (!quiet) {
-    try { digestInfo = releaseDeferred(); } catch (e) { console.error('releaseDeferred', e.message); }
+    try { digestInfo = releaseDeferred(now); } catch (e) { console.error('releaseDeferred', e.message); }
   }
   const cands = build(now);
   const ins = db.prepare(`INSERT OR IGNORE INTO notify_log
@@ -682,15 +748,21 @@ function scan(opts) {
       let status = dry ? 'dry' : 'pending';
       let reason = dry ? '预演模式，未发送' : '';
       if (quiet) { status = dry ? 'dry' : 'deferred'; reason = '免打扰时段（22:00–08:00）'; }
-      else if (!dry && sentToday(n.to.id) >= c.maxPerDay) { status = 'skipped'; reason = '超出每日上限 ' + c.maxPerDay + ' 条'; }
+      /* A5 已按任务/发布人/日汇总，不再占用催办额度；其他场景超限时顺延而不是永久丢弃。 */
+      else if (!dry && n.scenario !== 'A5' && sentToday(n.to.id) >= c.maxPerDay) {
+        status = 'deferred'; reason = '超出每日上限 ' + c.maxPerDay + ' 条（顺延）';
+      }
       const info = ins.run(n.key, n.to.id, n.scenario, n.entityId, n.title, n.body,
         status, now.toISOString(), dry ? null : now.toISOString(), reason);
       if (info.changes) newRows.push(Object.assign({}, n, { status, reason }));
     });
   });
   tx();
-  /* 记录保留 90 天，超期自动清理（用户 2026-10-31 定） */
-  try { db.prepare("DELETE FROM notify_log WHERE coalesce(sent_at, created_at) < datetime('now','-90 days')").run(); } catch (e) {}
+  /* 记录保留 90 天，超期自动清理（用户 2026-10-31 定）。
+     B1–B7 的稳定键没有时间窗：保留它们，避免 90 天后把长期未处理的需求当新事件重发。 */
+  try {
+    db.prepare("DELETE FROM notify_log WHERE scenario NOT IN ('B1','B2','B3','B4','B5','B6','B7') AND coalesce(sent_at, created_at) < datetime('now','-90 days')").run();
+  } catch (e) {}
   /* 站内收件箱：与钉钉共用同一批候选，但独立存储（不受 dry 影响） */
   try { require('./inbox').ingest(newRows); } catch (e) { console.error('inbox.ingest', e.message); }
   return { total: cands.length, queued: newRows.length, dry, quiet, rows: newRows };
@@ -701,9 +773,10 @@ async function flush() {
   if (process.env.NOTIFY_OFF === '1') return { ok: false, msg: '该环境禁止发送钉钉' };
   const c = cfg();
   if (c.dry) return { ok: false, msg: '当前是预演模式' };
-  /* 只发 pending；deferred 是静音时段积压的，由 scan 在 08:00 后转回 pending */
-  const rows = db.prepare("SELECT * FROM notify_log WHERE status = 'pending' LIMIT 50").all();
-  let sent = 0, failed = 0;
+  /* 只发 pending；deferred 是静音时段积压的，由 scan 在 08:00 后转回 pending。
+     原子 claim：同一批 pending 只让一个 flush 拿到，防止定时器与手动 flush 并发重复发。
+     注意：必须在测试模式/forceTo 校验通过后再 claim，否则校验失败会把行留在 sending。 */
+  let sent = 0, failed = 0, delayed = 0;
   const wl = c.whitelist || [];
   /* 测试环境专用：所有外发强制转给指定人（NOTIFY_FORCE_TO），
      不管收件人本来是谁，绝不触达真实门店 */
@@ -721,7 +794,20 @@ async function flush() {
   if (forceTo && !forceDingId) {
     return { ok: false, sent: 0, failed: 0, msg: '测试转发目标无法解析为钉钉账号，已拒绝发送' };
   }
+  const claim = db.transaction(() => {
+    const cand = db.prepare("SELECT * FROM notify_log WHERE status = 'pending' ORDER BY created_at LIMIT 50").all();
+    const upd = db.prepare("UPDATE notify_log SET status='sending' WHERE event_key=? AND person_id=? AND status='pending'");
+    return cand.filter((r) => upd.run(r.event_key, r.person_id).changes > 0);
+  });
+  const rows = claim();
   for (const r of rows) {
+    /* 发送前再校验一次每日上限（并发/入队后情况会变）；A5 汇总不占催办额度。 */
+    if (r.scenario !== 'A5' && sentToday(r.person_id) >= c.maxPerDay) {
+      db.prepare("UPDATE notify_log SET status='deferred', reason=? WHERE event_key=? AND person_id=?")
+        .run('超出每日上限 ' + c.maxPerDay + ' 条（顺延）', r.event_key, r.person_id);
+      delayed++;
+      continue;
+    }
     /* 测试白名单：名单外的人不发钉钉（站内消息照常） */
     if (wl.length && wl.indexOf(r.person_id) < 0) {
       db.prepare("UPDATE notify_log SET status='skipped', reason='测试白名单外' WHERE event_key=? AND person_id=?").run(r.event_key, r.person_id);
@@ -754,12 +840,13 @@ async function flush() {
       db.prepare("UPDATE notify_log SET status='sent', sent_at=? WHERE event_key=? AND person_id=?").run(new Date().toISOString(), r.event_key, r.person_id);
       sent++;
     } else {
-      db.prepare("UPDATE notify_log SET reason=? WHERE event_key=? AND person_id=?").run(String(res.reason || '').slice(0, 200), r.event_key, r.person_id);
+      /* 发送失败退回 pending，下轮可重试（不要卡在 sending）。 */
+      db.prepare("UPDATE notify_log SET status='pending', reason=? WHERE event_key=? AND person_id=?").run(String(res.reason || '').slice(0, 200), r.event_key, r.person_id);
       failed++;
     }
     await new Promise(r2 => setTimeout(r2, 120));
   }
-  return { ok: true, sent, failed };
+  return { ok: true, sent, failed, delayed };
 }
 
 function list(limit) {
@@ -771,7 +858,7 @@ function clearDry() {
 }
 function stats() {
   const one = (s) => db.prepare('SELECT COUNT(*) c FROM notify_log WHERE status = ?').get(s).c;
-  return { dry: one('dry'), pending: one('pending'), sent: one('sent'), skipped: one('skipped'), deferred: one('deferred'), merged: one('merged') };
+  return { dry: one('dry'), pending: one('pending'), sending: one('sending'), sent: one('sent'), skipped: one('skipped'), deferred: one('deferred'), merged: one('merged') };
 }
 
 module.exports = { scan, flush, list, clearDry, stats, cfg, setCfg, build, storeRecipient, lookTiersOf };

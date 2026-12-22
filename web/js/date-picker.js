@@ -66,6 +66,24 @@
     return b;
   }
 
+  /* 2026-12-22 审计：自绘日期面板也要遵守原生 input 的 min/max，避免把任务日期选到过去。 */
+  function dateBound(v, endOfDay) {
+    if (!v) return NaN;
+    var s = String(v).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return NaN;
+    var p = s.split('-').map(Number);
+    var d = new Date(p[0], p[1] - 1, p[2], endOfDay ? 23 : 0, endOfDay ? 59 : 0, endOfDay ? 59 : 0);
+    return d.getTime();
+  }
+  function dayDisabled(date) {
+    var t = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 12, 0, 0).getTime();
+    var mn = dateBound(input && input.min, false);
+    var mx = dateBound(input && input.max, true);
+    if (isFinite(mn) && t < mn) return true;
+    if (isFinite(mx) && t > mx) return true;
+    return false;
+  }
+
   /* ---------- 日历 ---------- */
   function renderCalendar(box) {
     var head = document.createElement('div');
@@ -109,7 +127,10 @@
         if (s === todayStr) cls += ' dp-today';
         if (picked && s === ymd(picked)) cls += ' dp-pick';
         if (date.getDay() === 0 || date.getDay() === 6) cls += ' dp-weekend';
+        var disabled = dayDisabled(date);
+        if (disabled) cls += ' dp-disabled';
         grid.appendChild(cell(cls, String(day), function () {
+          if (disabled) return;
           picked = date;
           if (input.type === 'date') {
             input.value = s;
@@ -126,6 +147,7 @@
 
   function applyDateTime() {
     if (!picked) return;
+    if (dayDisabled(picked)) return;
     var s = ymd(picked);
     if (input.type === 'datetime-local') input.value = s + 'T' + pad(hh) + ':' + pad(mm);
     fire(input);
@@ -217,6 +239,7 @@
       opts.forEach(function (o) {
         bar.appendChild(cell('dp-chip', o[0], function () {
           picked = new Date(now.getFullYear(), now.getMonth(), now.getDate() + o[1]);
+          if (dayDisabled(picked)) { picked = null; return; }
           view = new Date(picked.getFullYear(), picked.getMonth(), 1);
           if (input.type === 'date') {
             input.value = ymd(picked); fire(input); close();

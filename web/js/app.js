@@ -1077,6 +1077,8 @@ async function refreshFromServer() {
     const b = await Api.bootstrap();
     window.__BOOT_STATE = b.state;
     window.__BOOT_ME = b.me;
+    /* 2026-12-22 审计：角色/权限/部门变更后，切回前台也要更新 me，不能只更新 state。 */
+    restoreSession();
     loadState();
     go(currentRoute || landingRoute(), true);
   } catch (e) { /* 静默：网络抖动不打扰门店 */ }

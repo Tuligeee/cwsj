@@ -973,10 +973,28 @@ function thumbsNode(images) {
 function linksNode(links) {
   if (!links || !links.length) return null;
   const w = h('div', { class: 'links' });
-  links.forEach(l => w.appendChild(h('a', {
-    class: 'link-item', href: l.url, target: '_blank', rel: 'noopener',
-    onclick: e => { if (/^javascript:/i.test(l.url)) e.preventDefault(); }
-  }, [h('span', { class: 'lk-ico', html: iconSvg('link', 13) }), h('span', {}, l.title || l.url)])));
+  function safeHref(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    try {
+      const u = new URL(s, location.href);
+      if (u.protocol === 'http:' || u.protocol === 'https:') return u.href;
+    } catch (_) {}
+    return '';
+  }
+  links.forEach(l => {
+    const href = safeHref(l.url);
+    if (!href) {
+      w.appendChild(h('span', { class: 'link-item' }, [
+        h('span', { class: 'lk-ico', html: iconSvg('link', 13) }),
+        h('span', {}, l.title || l.url || '')
+      ]));
+      return;
+    }
+    w.appendChild(h('a', {
+      class: 'link-item', href: href, target: '_blank', rel: 'noopener noreferrer'
+    }, [h('span', { class: 'lk-ico', html: iconSvg('link', 13) }), h('span', {}, l.title || l.url)]));
+  });
   return w;
 }
 

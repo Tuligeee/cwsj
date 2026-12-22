@@ -62,6 +62,19 @@ function seedIfEmpty() {
   const FORCE = process.env.SEED_FORCE === '1';
   const keepUsers = FORCE && userCount > 0;
   if (!FORCE && hasState && userCount > 0) return { seeded: false };
+  /* 2026-12-22 审计：state_doc 有业务数据而 users 表为空（误清空/迁移失败）时，
+     绝不能重新 seed 覆盖真实任务/记录/需求；宁可拒绝启动种子并告警。 */
+  if (!FORCE && hasState && userCount === 0) {
+    let biz = false;
+    try {
+      const s = JSON.parse(db.prepare('SELECT data FROM state_doc WHERE id = 1').get().data || '{}');
+      biz = ['tasks', 'records', 'demands', 'contacts'].some((k) => Array.isArray(s[k]) && s[k].length > 0);
+    } catch (e) { biz = true; }
+    if (biz) {
+      console.error('[cwsj] seed 已拒绝：state_doc 有业务数据但 users 为空，请先修复账号表');
+      return { seeded: false, reason: 'users-empty-state-protected' };
+    }
+  }
 
   const seed = JSON.parse(fs.readFileSync(SEED_PATH, 'utf8'));
   const stores = seed.STORE_SEED || [];
@@ -156,14 +169,31 @@ function getState() {
   return { state: JSON.parse(row.data), version: row.version, updatedAt: row.updated_at };
 }
 
+function getStateMeta() {
+  const row = db.prepare('SELECT version,updated_at FROM state_doc WHERE id = 1').get();
+  return row ? { version: row.version, updatedAt: row.updated_at } : null;
+}
+
 function saveState(data, version, userId) {
-  const cur = db.prepare('SELECT version FROM state_doc WHERE id = 1').get();
-  if (!cur) return { ok: false, code: 'NO_STATE' };
-  if (Number(version) !== cur.version) return { ok: false, code: 'VERSION_CONFLICT', version: cur.version };
-  const next = cur.version + 1;
-  db.prepare("UPDATE state_doc SET version=?, data=?, updated_at=datetime('now','localtime'), updated_by=? WHERE id=1")
-    .run(next, JSON.stringify(data), userId || null);
-  return { ok: true, version: next };
+  /* state_doc 是唯一真相，拆表是镜像：两者必须同一事务提交/回滚。
+     2026-12-22 审计：先写 state_doc 再独立 sync，镜像失败会被吞，页面随后仍读旧拆表。 */
+  const tx = db.transaction(() => {
+    const cur = db.prepare('SELECT version FROM state_doc WHERE id = 1').get();
+    if (!cur) return { ok: false, code: 'NO_STATE' };
+    if (Number(version) !== cur.version) return { ok: false, code: 'VERSION_CONFLICT', version: cur.version };
+    const next = cur.version + 1;
+    db.prepare("UPDATE state_doc SET version=?, data=?, updated_at=datetime('now','localtime'), updated_by=? WHERE id=1")
+      .run(next, JSON.stringify(data), userId || null);
+    const split = require('./split');
+    split.syncToTables(data, { inTx: true });
+    return { ok: true, version: next };
+  });
+  try {
+    return tx();
+  } catch (e) {
+    console.error('[cwsj] saveState mirror failed: ' + (e.message || e));
+    return { ok: false, code: 'MIRROR_FAIL', msg: '数据保存失败（镜像事务回滚）' };
+  }
 }
 
 function findUserByAccount(account, type) {
@@ -202,6 +232,13 @@ function listAudit(limit, offset, opts) {
     w.push('a.userId IN (' + list.map(() => '?').join(',') + ')');
     list.forEach((x) => p.push(x));
   }
+  /* 门店日志只取本店业务动作，不暴露兼任本店部门的总部管理员全局操作 */
+  if (Array.isArray(o.includePrefixes) && o.includePrefixes.length) {
+    const ors = o.includePrefixes.slice(0, 20).map(() => 'a.action LIKE ?');
+    const ip = o.includePrefixes.slice(0, 20).map((x) => String(x) + '%');
+    w.push('(' + ors.join(' OR ') + ')');
+    ip.forEach((x) => p.push(x));
+  }
   /* 文本检索与「中文动作名 → action 代码」是"或"关系，不能各占一个 AND 条件 */
   if (o.q || (o.actions && o.actions.length)) {
     const ors = [], qp = [];
@@ -227,6 +264,6 @@ function listAudit(limit, offset, opts) {
 
 module.exports = {
   db, DB_PATH, DEFAULT_STORE_PWD,
-  seedIfEmpty, getState, saveState,
+  seedIfEmpty, getState, getStateMeta, saveState,
   findUserByAccount, findUserById, setPassword, log, listAudit,
 };

@@ -1001,23 +1001,29 @@ function openContactEditor(c, onDone) {
         class: 'btn btn-danger', style: { marginRight: 'auto' }, onclick: () => {
           confirmDialog({
             title: '删除联系人', message: '确定删除「' + c.name + '」的联系方式？', danger: true, okText: '删除',
-            onOk: () => { removeContact(c.id); inst.close(); toast('已删除'); onDone && onDone(); }
+            onOk: async () => {
+              try {
+                await removeContact(c.id); inst.close(); toast('已删除'); onDone && onDone();
+              } catch (e) { toast('删除失败：' + (e.message || '网络错误'), 'err'); }
+            }
           });
         }
       }, '删除') : null,
       h('button', { class: 'btn', onclick: () => inst.close() }, '取消'),
       h('button', {
-        class: 'btn btn-primary', onclick: () => {
+        class: 'btn btn-primary', onclick: async () => {
           if (!ref.name.value.trim()) { toast('请填写姓名', 'err'); return; }
           if (!duty.value.trim()) { toast('请填写负责工作', 'err'); return; }
           const toStore = deptSel.value === '门店';
           if (toStore && !storeSel.value) { toast('请选择门店', 'err'); return; }
-          upsertContact({
-            id: c.id, name: ref.name.value.trim(), dept: deptSel.value,
-            refId: toStore ? storeSel.value : '', title: ref.title.value.trim(),
-            duty: duty.value.trim(), phone: ref.phone.value.trim(), wechat: ref.wechat.value.trim(), email: ref.email.value.trim()
-          });
-          inst.close(); toast(isNew ? '已新增联系人' : '已保存'); onDone && onDone();
+          try {
+            await upsertContact({
+              id: c.id, name: ref.name.value.trim(), dept: deptSel.value,
+              refId: toStore ? storeSel.value : '', title: ref.title.value.trim(),
+              duty: duty.value.trim(), phone: ref.phone.value.trim(), wechat: ref.wechat.value.trim(), email: ref.email.value.trim()
+            });
+            inst.close(); toast(isNew ? '已新增联系人' : '已保存'); onDone && onDone();
+          } catch (e) { toast('保存失败：' + (e.message || '网络错误'), 'err'); }
         }
       }, '保存')
     ]
@@ -1092,7 +1098,7 @@ function pageStoreTasks() {
     const out = [];
     state.tasks.forEach(t => {
       if (t.status !== 'active' || t.cycle !== 'once' || !t.storeIds.includes(me.id)) return;
-      if (creatorSet.size && !creatorSet.has(t.creatorId)) return;
+      if (creatorSet.size && !creatorSet.has(String(t.dept || '未分部门'))) return;
       const due = new Date(t.deadline);
       const key = occKey(t, due);
       const rec = getRecord(t.id, me.id, key);
@@ -1312,7 +1318,7 @@ function pageAllTasks() {
     const out = [];
     state.tasks.forEach(t => {
       if (t.status !== 'active' || t.cycle !== 'once' || !t.storeIds.includes(me.id)) return;
-      if (creatorSet.size && !creatorSet.has(t.creatorId)) return;
+      if (creatorSet.size && !creatorSet.has(String(t.dept || '未分部门'))) return;
       const due = new Date(t.deadline);
       const key = occKey(t, due);
       const rec = getRecord(t.id, me.id, key);

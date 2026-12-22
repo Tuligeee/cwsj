@@ -23,6 +23,7 @@ function capture(state) {
     tasks: new Map(pick(state.tasks)),
     demands: new Map(pick(state.demands)),
     contacts: new Map(pick(state.contacts)),
+    records: new Map((state.records || []).map(x => [x.id, JSON.stringify(x)])),
   };
 }
 
@@ -49,6 +50,7 @@ function commit(before, state, actorId) {
   scan('tasks', state.tasks);
   scan('demands', state.demands);
   scan('contacts', state.contacts);
+  scan('records', state.records);
   if (!rows.length) return 0;
   const tx = db.transaction(() => {
     const stmt = insert();
@@ -79,7 +81,8 @@ function restoreOne(logId, actorId) {
   const st = S.getState();
   if (!st) return { ok: false, msg: '数据未初始化' };
   const state = st.state;
-  const key = row.entity === 'tasks' ? 'tasks' : row.entity === 'demands' ? 'demands' : row.entity === 'contacts' ? 'contacts' : null;
+  const key = row.entity === 'tasks' ? 'tasks' : row.entity === 'demands' ? 'demands'
+    : row.entity === 'contacts' ? 'contacts' : row.entity === 'records' ? 'records' : null;
   if (!key) return { ok: false, msg: '不支持的类型' };
 
   state[key] = state[key] || [];
@@ -97,7 +100,6 @@ function restoreOne(logId, actorId) {
 
   const r = S.saveState(state, st.version, actorId || 'restore');
   if (!r.ok) return { ok: false, msg: r.code === 'VERSION_CONFLICT' ? '数据已被他人更新，请重试' : '恢复失败' };
-  try { require('./split.js').syncToTables(state); } catch (e) {}
   try { require('./snapshots').snapshot(state, r.version, actorId || 'restore', '单条恢复 #' + logId); } catch (e) {}
   return { ok: true, version: r.version, entity: row.entity, entityId: row.entity_id, action: row.action };
 }

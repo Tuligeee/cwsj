@@ -59,7 +59,6 @@ function withRetry(mutator, tries) {
     const r = S.saveState(state, st.version, out && out.actorId || 'api');
     if (r.ok) {
       try { changelog.commit(_before, state, (out && out.actorId) || 'api'); } catch (e) { console.error('changelog.fail', e.message); }
-      try { split.syncToTables(state); } catch (e) { /* 镜像失败不回滚业务保存 */ }
       try { require('./snapshots').snapshot(state, r.version, (out && out.actorId) || 'api', 'API 写入'); } catch (e) {}
       return { ok: true, version: r.version, result: out && out.result };
     }

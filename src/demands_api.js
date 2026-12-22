@@ -24,7 +24,6 @@ function withRetry(mutator, actorId) {
     const r = S.saveState(state, st.version, actorId || 'api');
     if (r.ok) {
       try { changelog.commit(_before, state, actorId); } catch (e) {}
-      try { split.syncToTables(state); } catch (e) { /* 镜像失败不影响业务 */ }
       try { require('./snapshots').snapshot(state, r.version, actorId, 'API 写入'); } catch (e) {}
       return { ok: true, version: r.version, result: out && out.result };
     }

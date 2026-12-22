@@ -55,6 +55,7 @@
   font-variant-numeric: tabular-nums;
 }
 .dp-day:hover{ background:#F1F4FE; color:var(--brand, #4F6BED); }
+.dp-day.dp-disabled{ opacity:.32; cursor:not-allowed; pointer-events:none; }
 .dp-weekend{ color:var(--text-2); }
 .dp-today{ box-shadow: inset 0 0 0 1px #C9D2FB; }
 .dp-pick, .dp-day.dp-pick:hover{ background:var(--brand, #4F6BED) !important; color:#fff !important; font-weight:600; box-shadow:0 2px 8px rgba(79,107,237,.28); }

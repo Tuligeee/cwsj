@@ -191,20 +191,26 @@ async function send(dateStr, opts) {
   }
 }
 
-/** 今天这个时间点要不要发（每分钟调一次） */
+/** 是否到当天计划时间（或已过）；服务晚启动/重启后也能补发 */
 async function tick(now) {
   const o = cfg();
   if (!Number(o.enabled)) return null;
   const n = now || new Date();
-  if (n.getHours() !== Number(o.hour) || n.getMinutes() !== Number(o.minute)) return null;
+  const scheduled = new Date(n.getFullYear(), n.getMonth(), n.getDate(),
+    Number(o.hour) || 0, Number(o.minute) || 0, 0, 0);
+  if (n.getTime() < scheduled.getTime()) return null;
   const today = ymd(n);
-  const sent = db.prepare('SELECT d FROM group_daily_log WHERE d = ?').get(today);
-  if (sent) return null;
+  const sent = db.prepare('SELECT d,errcode,sent_at FROM group_daily_log WHERE d = ?').get(today);
+  if (sent && Number(sent.errcode) === 0) return null;
+  /* 失败后至少间隔 5 分钟再重试，避免每分钟打满 webhook；用户可手动 send。 */
+  if (sent && sent.sent_at && (n.getTime() - new Date(sent.sent_at).getTime()) < 5 * 60000) return null;
   const yesterday = ymd(new Date(n.getTime() - 86400000));
   const r = await send(yesterday);
-  /* 没内容的日期也记一笔，避免同一天反复算 */
+  /* 失败也记一笔，但后续允许重试覆盖；成功才视为当天已完成 */
   try {
-    db.prepare('INSERT OR IGNORE INTO group_daily_log (d, sent_at, errcode, errmsg, stores, items) VALUES (?,?,?,?,?,?)')
+    db.prepare(`INSERT INTO group_daily_log (d, sent_at, errcode, errmsg, stores, items) VALUES (?,?,?,?,?,?)
+                ON CONFLICT(d) DO UPDATE SET sent_at=excluded.sent_at, errcode=excluded.errcode,
+                  errmsg=excluded.errmsg, stores=excluded.stores, items=excluded.items`)
       .run(today, new Date().toISOString(), r.ok ? 0 : -2, r.reason || r.errmsg || '', r.stores || 0, r.items || 0);
   } catch (e) {}
   console.log('group_daily', JSON.stringify(r));

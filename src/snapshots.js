@@ -81,7 +81,6 @@ function register(app, requireAuth, log) {
     const r = restore(req.params.id, req.actor.id);
     if (!r.ok) return res.status(400).json({ ok: false, msg: r.msg });
     const st = S.getState();
-    try { require('./split.js').syncToTables(st.state); } catch (e) {}
     log(req.actor.id, 'snapshot.restore', '#' + req.params.id + ' v' + r.from + ' → v' + r.version);
     res.json({ ok: true, version: r.version, from: r.from });
   });

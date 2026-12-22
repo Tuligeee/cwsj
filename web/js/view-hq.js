@@ -18,6 +18,26 @@ function canManageTask(t) {
   return !!(isAdmin() || isCommittee() || t.creatorId === me.id);
 }
 
+/* 2026-12-22 审计：datetime-local 是本地墙钟，服务器 deadline 是 UTC ISO。
+   回填/保存统一走本地转换，不能直接截 ISO 字符串。 */
+function localDateTimeValue(v) {
+  if (!v) return '';
+  const s = String(v);
+  /* 无时区的本地值（兼容旧默认值 "YYYY-MM-DD HH:mm"） */
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(s) && !/[zZ]$|[+-]\d{2}:?\d{2}$/.test(s)) {
+    return s.slice(0, 16).replace(' ', 'T');
+  }
+  const d = new Date(s);
+  if (isNaN(d.getTime())) return '';
+  const p = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+function localDateTimeToIso(v) {
+  if (!v) return null;
+  const d = new Date(String(v).replace(' ', 'T'));
+  return isNaN(d.getTime()) ? null : d.toISOString();
+}
+
 /* 日期快捷 chips：[标签, 相对天数] → 一排按钮，点一下把日期填进去 */
 function dateChips(items, onPick) {
   const wrap = h('div', { class: 'dchips' });
@@ -767,7 +787,7 @@ function openTaskForm(task, onDone, opts) {
     showFrom: inputNode({ type: 'time', value: d.showFrom || '', style: { width: '150px' } }),
     weekday: selectNode(WD_CN.map((w, i) => ({ v: i + 1, t: '每周' + w })), d.weekday || 5, { style: { width: '160px' } }),
     monthDay: selectNode(Array.from({ length: 31 }, (_, i) => ({ v: i + 1, t: '每月 ' + (i + 1) + ' 日' })), d.monthDay || 25, { style: { width: '160px' } }),
-    deadline: inputNode({ type: 'datetime-local', value: (d.deadline || '').slice(0, 16) }),
+    deadline: inputNode({ type: 'datetime-local', value: localDateTimeValue(d.deadline) }),
     startDate: inputNode({ type: 'date', value: d.startDate || ymd(new Date()) }),
     stopDate: inputNode({ type: 'date', value: d.stopDate || '' }),
     remind: null
@@ -809,6 +829,10 @@ function openTaskForm(task, onDone, opts) {
   }
   function checkDeadline() {
     if (cycle !== 'once') { ref.deadline.classList.remove('inp-err'); return true; }
+    /* 编辑历史任务时原截止时间不变，不应因已经过期而标红/拦住保存。 */
+    if (isEdit && d.deadline && ref.deadline.value === localDateTimeValue(d.deadline)) {
+      ref.deadline.classList.remove('inp-err'); return true;
+    }
     const bad = !!ref.deadline.value && new Date(ref.deadline.value).getTime() < Date.now() - 60000;
     ref.deadline.classList.toggle('inp-err', bad);
     return !bad;
@@ -972,7 +996,7 @@ function openTaskForm(task, onDone, opts) {
      否则保存一次就把管理组/技术主管悄悄挡在外面了 */
   const initialLook = (Array.isArray(d.lookTiers) && d.lookTiers.length)
     ? d.lookTiers
-    : (isEdit ? ['店长', '管理组', '技术主管', '技术经理'] : ['店长']);
+    : (isEdit ? LOOK_TIERS.slice() : ['店长']);
   const lookSet = new Set(initialLook);
   const lookBox = h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap', margin: 0 } });
   function paintLook() {
@@ -1037,10 +1061,11 @@ function openTaskForm(task, onDone, opts) {
           if (dueNextDayBad()) { toast('次日截止最晚 06:00，请把时刻改到 00:00–06:00 之间', 'err'); return; }
           if (cycle === 'once' && !ref.deadline.value) { toast('请设置截止时间', 'err'); return; }
           if (!lookSet.size) { toast('至少选一个能看到这条任务的身份', 'err'); return; }
-          /* 日期校验（2026-10-30）：截止不能早于现在；结束日期不能早于开始日期 */
+          /* 日期校验（2026-10-30）：截止不能早于现在；编辑历史任务时允许原截止时间不变 */
           if (cycle === 'once') {
+            const unchanged = isEdit && d.deadline && ref.deadline.value === localDateTimeValue(d.deadline);
             const dl = new Date(ref.deadline.value).getTime();
-            if (dl < Date.now() - 60000) {
+            if (!unchanged && dl < Date.now() - 60000) {
               ref.deadline.classList.add('inp-err');
               toast('截止时间不能早于现在', 'err'); return;
             }
@@ -1058,7 +1083,7 @@ function openTaskForm(task, onDone, opts) {
             dueNextDay: (cycle === 'daily') ? !!dueNextDay : false,
             showFrom: (cycle === 'daily' && ref.showFrom.value) ? ref.showFrom.value : null,
             weekday: Number(ref.weekday.value), monthDay: Number(ref.monthDay.value),
-            deadline: cycle === 'once' ? new Date(ref.deadline.value).toISOString() : null,
+            deadline: cycle === 'once' ? localDateTimeToIso(ref.deadline.value) : null,
             storeIds: storeIds, priority: priority,
             privacy: privacy, visibleTo: privacy ? Array.from(visibleSet) : [],
             lookTiers: Array.from(lookSet),
@@ -1106,14 +1131,12 @@ let _boardFilter = { dept: new Set(), cycle: new Set(), status: new Set(), onlyP
 let _boardDate = ymd(new Date());
 function boardNow() {
   const p = String(_boardDate).split('-');
-  return new Date(+p[0], +p[1] - 1, +p[2], 12, 0, 0);
-}
-/** 截至时刻：看今天就取"现在"，看过去那天取当天 23:59:59 */
-function boardAsOf() {
-  const d = boardNow();
+  const d = new Date(+p[0], +p[1] - 1, +p[2], 0, 0, 0);
+  /* 看今天就取当前时刻；看过去那天取当天 23:59:59，状态与补交截断用同一时刻。 */
   if (ymd(d) === ymd(new Date())) return new Date();
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59);
+  return new Date(+p[0], +p[1] - 1, +p[2], 23, 59, 59);
 }
+function boardAsOf() { return boardNow(); }
 function boardDateRange() {
   return { min: ymd(addDays(new Date(), -89)), max: ymd(new Date()) };
 }
@@ -2175,8 +2198,8 @@ function pageAdmin() {
   /* host 为空时挂到当前 tab 的主体；钉钉提醒页会传自己的容器进来 */
   function paintNotifyLogTab(host) {
     const root = host || body;
-    const ST_LABEL = { sent: '已发送', skipped: '被拦截', dry: '预演', pending: '待发', deferred: '免打扰' };
-    const ST_COLOR = { sent: 'var(--ok)', skipped: 'var(--danger)', dry: 'var(--text-3)', pending: 'var(--warn)', deferred: 'var(--warn)' };
+    const ST_LABEL = { sent: '已发送', skipped: '被拦截', dry: '预演', pending: '待发', sending: '发送中', deferred: '免打扰' };
+    const ST_COLOR = { sent: 'var(--ok)', skipped: 'var(--danger)', dry: 'var(--text-3)', pending: 'var(--warn)', sending: 'var(--warn)', deferred: 'var(--warn)' };
     const SCEN = { A1:'新任务',A2:'临期',A3:'逾期',A4:'催办',A5:'门店已提交',
                    B1:'待评估',B2:'待派发',B3:'已驳回',B4:'派单',B5:'待确认',B6:'已确认',B7:'退回',B8:'临近完成',
                    C1:'超期',C2:'评估堆积',C3:'确认堆积',TEST:'测试',VERIFY:'验证' };
@@ -2212,9 +2235,23 @@ function pageAdmin() {
     const moreBtn = h('button', { class: 'btn btn-sm btn-ghost', onclick: () => {
       state.more = !state.more; moreBox.style.display = state.more ? '' : 'none';
     } }, '更多筛选');
-    const exportBtn = h('button', { class: 'btn btn-sm btn-ghost', onclick: () => {
+    const exportBtn = h('button', { class: 'btn btn-sm btn-ghost', onclick: async () => {
       const p = new URLSearchParams({ days: String(state.days), status: state.status, scenario: state.scenario, person: state.person, q: state.q });
-      window.open(((window.Api && window.Api.base) || '') + '/api/notify/export?' + p.toString(), '_blank');
+      try {
+        const r = await fetch(apiUrl('/api/notify/export?' + p.toString()), {
+          headers: { Authorization: 'Bearer ' + localStorage.getItem('cwsj_token_v1') }
+        });
+        if (!r.ok) {
+          let j = null; try { j = await r.json(); } catch (_) {}
+          toast((j && j.msg) || ('导出失败（' + r.status + '）'), 'err'); return;
+        }
+        const blob = await r.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = 'notify-log-' + ymd(new Date()) + '.csv';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      } catch (e) { toast('导出失败：' + (e.message || '网络错误'), 'err'); }
     } }, '导出 CSV');
 
     /* 时间与状态是两组选择器，中间留空隙 + 竖分隔，避免看成一组 */

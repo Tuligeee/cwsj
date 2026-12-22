@@ -16,7 +16,7 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 
 const {
-  db, seedIfEmpty, getState, saveState, findUserByAccount, findUserById,
+  db, seedIfEmpty, getState, getStateMeta, saveState, findUserByAccount, findUserById,
   setPassword, log, DB_PATH, DEFAULT_STORE_PWD, listAudit } = require('./db');
 const { sign, requireAuth, need } = require('./auth');
 const split = require('./split');
@@ -87,8 +87,10 @@ app.use(function (req, res, next) {
 
 /* ---------------- 健康检查 ---------------- */
 app.get('/api/health', (req, res) => {
-  const st = getState();
-  res.json({ ok: true, version: st ? st.version : null, updatedAt: st ? st.updatedAt : null, db: DB_PATH });
+  /* 2026-12-22 审计：健康检查只读版本元数据，不再解析整份 3.6MB 状态 JSON；
+     也不向未认证请求暴露数据库绝对路径。 */
+  const meta = getStateMeta();
+  res.json({ ok: true, version: meta ? meta.version : null, updatedAt: meta ? meta.updatedAt : null });
 });
 
 /* ---------------- 登录 ---------------- */
@@ -194,17 +196,29 @@ function isBoss(u) {
   return String(u.title || '').trim().toLowerCase() === 'boss';
 }
 
+/* 通讯录可见性统一入口：Boss/隐藏联系人不能下发给任何门店视角；字段只留页面展示所需。
+   2026-12-22 审计：staff bootstrap 原来直接返回 base.contacts，绕过这里。 */
+function visibleContacts(base) {
+  const all = Array.isArray(base && base.contacts) ? base.contacts : [];
+  const hqUsers = hqRoster.listHqUsers();
+  const bossIds = new Set(
+    [].concat(hqUsers || [], (base && base.stores) || []).filter(isBoss).map((u) => u.id)
+  );
+  return all.filter((c) => !(c.refId && bossIds.has(c.refId)));
+}
+function staffContactView(list) {
+  return (list || []).map((c) => ({
+    id: c.id, name: c.name, dept: c.dept, title: c.title, duty: c.duty,
+    phone: c.phone, wechat: c.wechat, email: c.email,
+  }));
+}
+
 /* 返回给浏览器的作品视图：旧 state.hq 只留数据库备份，不下发；总部名单统一用 users 派生。 */
 function clientState(base) {
   const state = Object.assign({}, base || {});
   delete state.hq;
   state.hqUsers = hqRoster.listHqUsers();
-  const bossIds = new Set(
-    [].concat(state.hqUsers || [], state.stores || []).filter(isBoss).map((u) => u.id)
-  );
-  if (bossIds.size) {
-    state.contacts = (state.contacts || []).filter((c) => !(c.refId && bossIds.has(c.refId)));
-  }
+  state.contacts = visibleContacts(state);
   return state;
 }
 
@@ -262,7 +276,7 @@ app.get('/api/bootstrap', requireAuth, (req, res) => {
         tasks: myTasks, records: myRecords,
         /* 提需：店长能看本店的（trimDemands 按 isStore 过滤）；其他人给空 */
         demands: caps.indexOf('store.demand') >= 0 ? trimDemands(seenAsStore, base.demands) : [],
-        contacts: caps.indexOf('contacts') >= 0 ? (base.contacts || []) : [],
+        contacts: caps.indexOf('contacts') >= 0 ? staffContactView(visibleContacts(base)) : [],
         assessCfg: caps.indexOf('store.stats') >= 0 ? (base.assessCfg || {}) : {},
       },
     });
@@ -314,6 +328,8 @@ app.put('/api/state', requireAuth, (req, res) => {
   if (cur && !(req.body && req.body.forceRecords === true && req.actor.isAdmin)) {
     data.records = cur.state.records;
   }
+  /* 2026-12-22 审计：需求状态机只允许 /api/demands 维护，整份 PUT 不再改需求集合。 */
+  if (cur && Array.isArray(cur.state.demands)) data.demands = cur.state.demands;
 
   /* 非管理员保存整份数据时，组织/通讯录等受保护集合一律沿用服务端现值。
      这些字段有各自的管理接口；整份 PUT 不能再当绕过权限的后门。 */
@@ -349,7 +365,8 @@ app.put('/api/state', requireAuth, (req, res) => {
     inTasks.forEach((nt) => {
       if (!nt || nt.redacted || !nt.id) return;
       if (prevTasks.some((p) => p.id === nt.id)) return;
-      if (req.actor.isAdmin || nt.creatorId === req.actor.id) {
+      /* 新增任务只允许总部身份，且归属由服务端身份决定，不能信任客户端 creatorId。 */
+      if (req.actor.isHq && (req.actor.isAdmin || nt.creatorId === req.actor.id)) {
         merged.unshift(Object.assign({}, nt, {
           creatorId: req.actor.id, creatorName: req.actor.name || '',
           dept: req.actor.dept || '总部', createdAt: new Date().toISOString(),
@@ -486,14 +503,6 @@ app.put('/api/state', requireAuth, (req, res) => {
   const r = saveState(data, version, req.actor.id);
   if (r.ok && _beforeState) { try { require('./changelog').commit(_beforeState, data, req.actor.id); } catch (e) { console.error('changelog.fail', e.message); } }
   if (r.ok) { try { require('./snapshots').snapshot(data, r.version, req.actor.id, (req.body && req.body.summary) || '页面保存'); } catch (e) {} }
-  /* 双写：保存成功后把整份 state 镜像到各表；失败只记日志，不影响本次保存 */
-  if (r.ok) {
-    try {
-      split.syncToTables(data);
-    } catch (e) {
-      log(req.actor.id, 'split.sync.fail', e.message);
-    }
-  }
   if (!r.ok && r.code === 'VERSION_CONFLICT') {
     const st = getState();
     return res.status(409).json({
@@ -754,7 +763,6 @@ app.post('/api/admin/sync/stores', requireAuth, async (req, res) => {
     if (created.length) {
       const sr = saveState(state, cur.version, req.actor.id);
       if (!sr.ok) return res.status(409).json({ ok: false, msg: '数据刚被别人改过，请重试', code: sr.code });
-      try { split.syncToTables(state); } catch (e) { log(req.actor.id, 'split.sync.fail', e.message); }
       /* 立刻把「钉钉部门 → 门店」的映射补上，否则紧接着建号会找不到店 */
       created.forEach((c) => {
         db.prepare("UPDATE dept SET store_id = ?, kind = 'store', active = 1, updated_at = ? WHERE dept_id = ?")
@@ -825,12 +833,32 @@ app.post('/api/staff/role', requireAuth, (req, res) => {
   if (!['店长', '管理组', '员工'].includes(role)) {
     return res.status(400).json({ ok: false, msg: '角色只能是 店长 / 管理组 / 员工' });
   }
-  const row = db.prepare("SELECT id,name,role,enabled FROM users WHERE id=? AND type='staff'").get(id);
+  const row = db.prepare("SELECT id,name,role,enabled,tier,depts,profile FROM users WHERE id=? AND type='staff'").get(id);
   if (!row) return res.status(404).json({ ok: false, msg: '人员不存在' });
   const enabled = b.enabled === undefined ? row.enabled : (b.enabled ? 1 : 0);
-  db.prepare('UPDATE users SET role=?, enabled=? WHERE id=?').run(role, enabled, id);
-  log(req.actor.id, 'staff.role', id + ' ' + row.name + ' ' + row.role + '→' + role + ' enabled=' + enabled);
-  res.json({ ok: true, id, role, enabled });
+  /* 2026-12-22 审计：旧接口同时维护 tier/profile，并保留最后一个管理员保护。 */
+  const newTier = role === '店长' ? '店长' : role === '管理组' ? '管理组'
+    : (row.tier === '总部' || row.tier === '技术' ? row.tier : '店员');
+  let prof = {};
+  try { prof = JSON.parse(row.profile || '{}'); } catch (e) { prof = {}; }
+  if (!enabled && prof.admin) {
+    const others = db.prepare("SELECT id,type,enabled,depts,profile FROM users WHERE enabled=1 AND id<>? AND type IN ('staff','hq')").all(id)
+      .filter((u) => {
+        try {
+          const p = JSON.parse(u.profile || '{}');
+          if (!p.admin) return false;
+          if (u.type === 'hq') return true;
+          let d = []; try { d = JSON.parse(u.depts || '[]'); } catch (e) {}
+          return Array.isArray(d) && d.includes('HQ');
+        } catch (e) { return false; }
+      }).length;
+    if (others === 0) return res.status(400).json({ ok: false, msg: '这是最后一个管理员，不能停用' });
+  }
+  prof.role = role; prof.tier = newTier;
+  db.prepare('UPDATE users SET role=?, tier=?, enabled=?, profile=? WHERE id=?')
+    .run(role, newTier, enabled, JSON.stringify(prof), id);
+  log(req.actor.id, 'staff.role', id + ' ' + row.name + ' ' + row.role + '→' + role + ' tier=' + newTier + ' enabled=' + enabled);
+  res.json({ ok: true, id, role, tier: newTier, enabled });
 });
 
 
@@ -839,19 +867,33 @@ const notify = require('./notify');
 
 app.get('/api/notify/preview', requireAuth, (req, res) => {
   if (!req.actor.isAdmin) return res.status(403).json({ ok: false, msg: '只有管理员可以查看提醒' });
-  const r = notify.scan({ dry: true });
-  res.json({ ok: true, total: r.total, queued: r.queued, quiet: r.quiet, rows: r.rows, cfg: notify.cfg(), stats: notify.stats() });
+  /* 2026-12-22 审计：预览只做纯计算，不写 notify_log / inbox，也不放行 deferred。 */
+  const now = new Date();
+  const rows = notify.build(now, { noWrite: true });
+  const h = now.getHours();
+  res.json({ ok: true, total: rows.length, queued: 0, quiet: (h >= 22 || h < 8), rows, cfg: notify.cfg(), stats: notify.stats() });
 });
 
 /* 提醒记录：管理员 + 管委会可看（只读，不含重发） */
 function canSeeNotifyLog(actor) { return !!(actor && (actor.isAdmin || actor.isCommittee)); }
 
-function queryNotifyLog(q) {
+function queryNotifyLog(q, actor) {
   const cond = [];
   const args = [];
   if (q.status && q.status !== 'all') { cond.push('status = ?'); args.push(String(q.status)); }
   if (q.scenario) { cond.push('scenario = ?'); args.push(String(q.scenario)); }
   if (q.person) { cond.push('person_id = ?'); args.push(String(q.person)); }
+  /* 隐私任务通知正文（title/body）只对能看到该任务的人可检索，避免 LIKE 侧信道。 */
+  if (actor && !actor.isAdmin) {
+    const base = _baseState();
+    if (base) {
+      const hidden = (base.tasks || []).filter((t) => t.privacy && !canSeeTask(actor, t)).map((t) => t.id);
+      if (hidden.length) {
+        cond.push('(entity_id IS NULL OR entity_id NOT IN (' + hidden.map(() => '?').join(',') + '))');
+        hidden.forEach((id) => args.push(String(id)));
+      }
+    }
+  }
   if (q.q) { cond.push('(title LIKE ? OR body LIKE ? OR entity_id LIKE ?)'); const k = '%' + q.q + '%'; args.push(k, k, k); }
   if (q.days) {
     const d = Math.max(1, Math.min(365, Number(q.days) || 7));
@@ -871,13 +913,13 @@ function S_prepare(sql, args) { return S_db.prepare(sql).all(...(args || [])); }
 
 app.get('/api/notify/log', requireAuth, (req, res) => {
   if (!canSeeNotifyLog(req.actor)) return res.status(403).json({ ok: false, msg: '只有管理员或管委会可以查看提醒记录' });
-  const r = queryNotifyLog(req.query || {});
+  const r = queryNotifyLog(req.query || {}, req.actor);
   res.json({ ok: true, rows: r.rows, total: r.total, cfg: notify.cfg(), stats: notify.stats(), me: { admin: req.actor.isAdmin, committee: req.actor.isCommittee } });
 });
 
 app.get('/api/notify/export', requireAuth, (req, res) => {
   if (!canSeeNotifyLog(req.actor)) return res.status(403).json({ ok: false, msg: '无权限' });
-  const r = queryNotifyLog(Object.assign({}, req.query, { limit: 1000 }));
+  const r = queryNotifyLog(Object.assign({}, req.query, { limit: 1000 }), req.actor);
   const head = ['时间', '收件人ID', '场景', '标题', '状态', '失败原因'];
   const esc = (v) => '"' + String(v === null || v === undefined ? '' : v).replace(/"/g, '""') + '"';
   const lines = [head.map(esc).join(',')];
@@ -996,6 +1038,11 @@ app.get('/api/records', requireAuth, (req, res) => {
 app.get('/api/stats/records', requireAuth, (req, res) => {
   const base = _baseState();
   if (!base) return res.status(500).json({ ok: false, msg: '数据未初始化' });
+  /* 门店侧统计页仅店长（与 caps.store.stats 一致）；总部按任务可见性过滤。 */
+  const storeSide = req.actor.type === 'store' || (req.actor.type === 'staff' && !req.actor.isHq);
+  if (storeSide && !(req.actor.isAdmin || req.actor.tier === '店长')) {
+    return res.status(403).json({ ok: false, code: 'FORBIDDEN', msg: '只有店长可以查看本店统计' });
+  }
   const days = Math.max(1, Math.min(180, Number(req.query.days) || 30));
   const from = new Date();
   from.setHours(0, 0, 0, 0);
@@ -1005,10 +1052,15 @@ app.get('/api/stats/records', requireAuth, (req, res) => {
   lookFrom.setDate(lookFrom.getDate() - 31);
   const lookKey = _ymdLocal(lookFrom);
   const mine = _actorStores(req.actor);
+  const seenAsStore = Object.assign({}, req.actor, { isStore: true });
+  const tasks = new Map((base.tasks || []).map((t) => [t.id, t]));
   const sIdx = {}, tIdx = {}, sList = [], tList = [], rows = [];
   (base.records || []).forEach((r) => {
     if (String(r.periodKey || '') < lookKey) return;
     if (mine && mine.indexOf(r.storeId) < 0) return;
+    const task = tasks.get(r.taskId);
+    /* 2026-12-22 审计：隐藏/隐私任务的记录不能通过统计接口泄露元数据与判定理由。 */
+    if (!task || !canSeeTask(storeSide ? seenAsStore : req.actor, task)) return;
     if (sIdx[r.storeId] === undefined) { sIdx[r.storeId] = sList.length; sList.push(r.storeId); }
     if (tIdx[r.taskId] === undefined) { tIdx[r.taskId] = tList.length; tList.push(r.taskId); }
     rows.push([sIdx[r.storeId], tIdx[r.taskId], r.periodKey || '', r.late ? 1 : 0, r.doneAt || '', Array.isArray(r.verdicts) ? r.verdicts : []]);
@@ -1033,6 +1085,7 @@ app.get('/api/store/audit', requireAuth, (req, res) => {
     q: req.query.q || '',
     actions: req.query.actions ? String(req.query.actions).split(',').filter(Boolean) : [],
     userIds: ids,
+    includePrefixes: ['record.', 'demand.'],
   });
   res.json({ ok: true, total: r.total, rows: r.rows, storeId: sid });
 });
@@ -1442,13 +1495,11 @@ function saveAccount(actor, kind, mode, id, patch) {
       .catch(e => log(id, 'ding.autobind.fail', e.message));
   }
 
-  /* state 改了必须推进版本号，否则前端下次 PUT 会撞 409 */
-  const nextVersion = st.version + 1;
-  db.prepare("UPDATE state_doc SET version = ?, data = ?, updated_at = datetime('now','localtime'), updated_by = ? WHERE id = 1")
-    .run(nextVersion, JSON.stringify(state), actor.id);
-  /* 2026-11-24：这里原来漏了同步拆表 —— 页面读的是拆表，
-     导致「改店长/改分区/改账号」后通讯录、门店列表看不到变化（踩了手册第 1 条坑） */
-  try { split.syncToTables(state); } catch (e) { console.error('split.sync.fail', e.message); }
+  /* state 改了必须推进版本号，否则前端下次 PUT 会撞 409。
+     saveState 同一事务内完成 state_doc 与拆表镜像；镜像失败会整体回滚。 */
+  const sr = saveState(state, st.version, actor.id);
+  if (!sr.ok) return { ok: false, code: 409, msg: sr.code === 'VERSION_CONFLICT' ? '数据刚被别人改过，请重试' : (sr.msg || '保存失败') };
+  const nextVersion = sr.version;
 
   log(actor.id, `admin.${type}.${mode}`, `${patch.account || id}`);
   return { ok: true, id, version: nextVersion, state };
@@ -1534,11 +1585,14 @@ app.post('/api/record/submit', requireAuth, (req, res) => {
   if (!task.storeIds.includes(storeId)) return res.status(403).json({ ok: false, msg: '该任务没有派给你的门店' });
 
   const key = String(periodKey);
-  /* 次日截止的每日任务：逾期按「这条记录所属期次」的截止时刻判，不能按提交那一刻的当期
-     （凌晨 1 点交昨天那期，due 是今天 06:00，才判得对）。其他任务保持原逻辑，不动历史。 */
-  const _pd = (task.cycle === 'daily' && task.dueNextDay && /^\d{4}-\d{2}-\d{2}$/.test(key))
-    ? new Date(key + 'T00:00:00') : null;
-  const due = _pd ? occDue(task, _pd) : occDue(task, new Date());
+  /* 2026-12-22 审计：periodKey 必须是当前合法期次，且 due 从该期次计算；
+     不能靠任意字符串写未来/历史记录，也不能按当前时刻替代提交期次。 */
+  const now = new Date();
+  const curKey = periods.currentPeriodKey(task, now);
+  if (key !== curKey) {
+    return res.status(400).json({ ok: false, msg: '只能提交当前期次（' + curKey + '），不能提交 ' + key });
+  }
+  const due = occDue(task, now);
   /* 本期尚未生效（到期日早于生效日）→ 不允许提交，避免"刚发布就能交"的错乱
      次日截止的任务再挡一层：期次那天本身早于生效日的，直接拒（前端也是这么判的） */
   if (task.startDate) {
@@ -1546,7 +1600,7 @@ app.post('/api/record/submit', requireAuth, (req, res) => {
     if (due.getTime() < startTs) {
       return res.status(400).json({ ok: false, msg: '该任务本期尚未生效（' + task.startDate + ' 起执行），暂不能提交' });
     }
-    if (task.cycle === 'daily' && task.dueNextDay && _pd && _pd.getTime() < startTs) {
+    if (task.cycle === 'daily' && task.dueNextDay && task.startDate && String(key) < String(task.startDate)) {
       return res.status(400).json({ ok: false, msg: '该任务本期尚未生效（' + task.startDate + ' 起执行），暂不能提交' });
     }
   }
@@ -1608,6 +1662,8 @@ app.post('/api/record/submit', requireAuth, (req, res) => {
      Object.assign 就不会覆盖已有值 */
   if (vids) payload.videos = vids;
 
+  /* 记录级改动也要进 changelog（原先 capture 在修改之后，且不含 records）。 */
+  const _beforeSync = (function () { try { return require('./changelog').capture(state); } catch (e) { return null; } })();
   if (!Array.isArray(state.records)) state.records = [];
   const idx = state.records.findIndex((r) => r.taskId === taskId && r.storeId === storeId && r.periodKey === key);
   /* 2026-11-14：判定已定案（不要求重做，含所有每日任务）→ 本期不允许再提交，
@@ -1659,15 +1715,18 @@ app.post('/api/record/submit', requireAuth, (req, res) => {
     state.records.push(rec);
   }
 
-  const next = st.version + 1;
-  const _beforeSync = (function () { try { return require('./changelog').capture(state); } catch (e) { return null; } })();
-  db.prepare("UPDATE state_doc SET version = ?, data = ?, updated_at = datetime('now','localtime'), updated_by = ? WHERE id = 1")
-    .run(next, JSON.stringify(state), req.actor.id);
-  /* 关键：原子接口也必须镜像到拆表，否则页面（读拆表）看不到这条记录（2026-10-30 线上事故） */
-  try { split.syncToTables(state); } catch (e) { console.error('split.sync.fail', e.message); }
+  const sr = saveState(state, st.version, req.actor.id);
+  if (!sr.ok) {
+    if (sr.code === 'VERSION_CONFLICT') {
+      const fresh = getState();
+      return res.status(409).json({ ok: false, code: 'VERSION_CONFLICT', version: fresh && fresh.version, state: fresh && clientState(fresh.state), msg: '数据已被他人更新，请重试' });
+    }
+    return res.status(500).json({ ok: false, msg: sr.msg || '保存失败' });
+  }
   if (_beforeSync) { try { require('./changelog').commit(_beforeSync, state, req.actor.id); } catch (e) {} }
+  try { require('./snapshots').snapshot(state, sr.version, req.actor.id, '记录提交'); } catch (e) {}
   log(req.actor.id, 'record.submit', `${taskId}/${key}${late ? ' 逾期' : ''}${resolvedVerdict ? ' · 已整改' : ''}`);
-  res.json({ ok: true, record: rec, version: next, resolvedVerdict: resolvedVerdict });
+  res.json({ ok: true, record: rec, version: sr.version, resolvedVerdict: resolvedVerdict });
 });
 
 /* 撤销完成 */
@@ -1679,6 +1738,11 @@ app.post('/api/record/revoke', requireAuth, (req, res) => {
   const staffInStore = req.actor.type === 'staff' && !req.actor.isHq
     && !!req.actor.storeId && req.actor.storeId !== 'HQ';
   if (!legacyStore && !staffInStore) return res.status(403).json({ ok: false, msg: '只有门店身份可以撤销提交' });
+  /* 2026-12-22 审计：撤销是管理动作，只给店长/管理组或管理员；店员/技术员不可撤销他人提交。 */
+  if (!legacyStore && !req.actor.isAdmin
+    && !(req.actor.tier === '店长' || req.actor.tier === '管理组')) {
+    return res.status(403).json({ ok: false, msg: '只有店长或管理组可以撤销提交' });
+  }
   const { taskId, periodKey } = req.body || {};
   if (!taskId || !periodKey) return res.status(400).json({ ok: false, msg: '缺少任务或周期标识' });
 
@@ -1687,9 +1751,16 @@ app.post('/api/record/revoke', requireAuth, (req, res) => {
   const state = st.state;
   /* 人员账号：只有「看得见这条任务」的人才能撤销（店员/技术员没资格，跟提交同一套判定） */
   const _task = (state.tasks || []).find((t) => t.id === taskId);
-  if (_task && req.actor.type === 'staff' && !req.actor.isHq
+  if (!_task) return res.status(404).json({ ok: false, msg: '任务不存在' });
+  if (req.actor.type === 'staff' && !req.actor.isHq
     && !canSeeTask(Object.assign({}, req.actor, { isStore: true }), _task)) {
     return res.status(403).json({ ok: false, msg: '当前身份看不到这条任务，不能撤销' });
+  }
+  /* 已停止任务和已过期期次不能再通过撤销抹掉历史；当期提交仍由店长/管理组处理。 */
+  if (_task.status !== 'active') return res.status(400).json({ ok: false, msg: '任务已停止，不能撤销历史提交' });
+  const curKey = periods.currentPeriodKey(_task, new Date());
+  if (String(periodKey) !== curKey) {
+    return res.status(400).json({ ok: false, msg: '只能撤销当前期次的提交（' + curKey + '）' });
   }
   /* 2026-11-14：已被判定的提交不允许撤销 —— 否则门店点一下撤销就能把警告/不合格抹掉 */
   const target = (state.records || []).find(
@@ -1699,21 +1770,22 @@ app.post('/api/record/revoke', requireAuth, (req, res) => {
     /* 判定次数必须永久留档：不仅未结案判定要拦，已整改结案的记录也不能靠撤销抹掉历史 */
     return res.status(400).json({ ok: false, msg: '这一期已有判定记录，不能撤销提交；如需修改请直接重新提交' });
   }
+  const _beforeSync = (function () { try { return require('./changelog').capture(state); } catch (e) { return null; } })();
   const before = (state.records || []).length;
   state.records = (state.records || []).filter(
     (r) => !(r.taskId === taskId && r.storeId === req.actor.id && r.periodKey === String(periodKey))
   );
   if (state.records.length === before) return res.status(404).json({ ok: false, msg: '没有找到这条提交记录' });
 
-  const next = st.version + 1;
-  const _beforeSync = (function () { try { return require('./changelog').capture(state); } catch (e) { return null; } })();
-  db.prepare("UPDATE state_doc SET version = ?, data = ?, updated_at = datetime('now','localtime'), updated_by = ? WHERE id = 1")
-    .run(next, JSON.stringify(state), req.actor.id);
-  /* 关键：原子接口也必须镜像到拆表，否则页面（读拆表）看不到这条记录（2026-10-30 线上事故） */
-  try { split.syncToTables(state); } catch (e) { console.error('split.sync.fail', e.message); }
+  const sr = saveState(state, st.version, req.actor.id);
+  if (!sr.ok) {
+    if (sr.code === 'VERSION_CONFLICT') return res.status(409).json({ ok: false, code: 'VERSION_CONFLICT', version: sr.version, msg: '数据已被他人更新，请重试' });
+    return res.status(500).json({ ok: false, msg: sr.msg || '保存失败' });
+  }
   if (_beforeSync) { try { require('./changelog').commit(_beforeSync, state, req.actor.id); } catch (e) {} }
+  try { require('./snapshots').snapshot(state, sr.version, req.actor.id, '撤销提交'); } catch (e) {}
   log(req.actor.id, 'record.revoke', `${taskId}/${periodKey}`);
-  res.json({ ok: true, version: next });
+  res.json({ ok: true, version: sr.version });
 });
 
 /* ---------------- 判定：不合格 / 警告（2026-11-14） ----------------
@@ -1755,6 +1827,7 @@ app.post('/api/record/verdict', requireAuth, (req, res) => {
   const daily = task.cycle === 'daily';
   const redo = !daily && needRedo !== false;
   const nowIso = new Date().toISOString();
+  const _beforeSync = (function () { try { return require('./changelog').capture(state); } catch (e) { return null; } })();
   const v = {
     kind: kind,
     at: nowIso,
@@ -1768,14 +1841,15 @@ app.post('/api/record/verdict', requireAuth, (req, res) => {
   if (!Array.isArray(rec.verdicts)) rec.verdicts = [];
   rec.verdicts.push(v);
 
-  const next = st.version + 1;
-  const _beforeSync = (function () { try { return require('./changelog').capture(state); } catch (e) { return null; } })();
-  db.prepare("UPDATE state_doc SET version = ?, data = ?, updated_at = datetime('now','localtime'), updated_by = ? WHERE id = 1")
-    .run(next, JSON.stringify(state), req.actor.id);
-  try { split.syncToTables(state); } catch (e) { console.error('split.sync.fail', e.message); }
+  const sr = saveState(state, st.version, req.actor.id);
+  if (!sr.ok) {
+    if (sr.code === 'VERSION_CONFLICT') return res.status(409).json({ ok: false, code: 'VERSION_CONFLICT', version: sr.version, msg: '数据已被他人更新，请重试' });
+    return res.status(500).json({ ok: false, msg: sr.msg || '保存失败' });
+  }
   if (_beforeSync) { try { require('./changelog').commit(_beforeSync, state, req.actor.id); } catch (e) {} }
+  try { require('./snapshots').snapshot(state, sr.version, req.actor.id, '记录判定'); } catch (e) {}
   log(req.actor.id, kind === 'warn' ? 'record.warn' : 'record.reject', `${taskId}/${storeId}/${periodKey}${redo ? ' · 要求重做' : ''}`);
-  res.json({ ok: true, verdict: v, version: next });
+  res.json({ ok: true, verdict: v, version: sr.version });
 });
 
 /* ---------------- 任务批量导入（独立模块，代码全在 import-module/ 里） ---------------- */
@@ -1884,6 +1958,13 @@ function startDingAutoSync() {
 
 /* ---------------- 启动 ---------------- */
 const info = seedIfEmpty();
+try {
+  const rep = split.verifyAndRepair();
+  if (rep && rep.repaired) console.log('[cwsj] 拆表镜像已按 state_doc 自动修复：' + rep.reason);
+} catch (e) {
+  console.error('[cwsj] split 对账失败：' + (e.message || e));
+  log('system', 'split.repair.fail', e.message || String(e));
+}
 app.listen(PORT, process.env.HOST || '0.0.0.0', () => {
   console.log(`[cwsj] 服务已启动  http://0.0.0.0:${PORT}`);
   console.log(`[cwsj] 静态前端    ${WEB_DIR}`);

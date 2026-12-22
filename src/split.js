@@ -77,11 +77,12 @@ function upsert(table, cols, row) {
     .run(...cols.map(c => row[c] === undefined ? null : row[c]));
 }
 
-/* 整份同步：先删掉表里多出来的行，再 upsert（保证与 state 完全一致） */
-function syncToTables(state) {
+/* 整份同步：与 state 完全一致；记录表按差异 upsert，避免每次提交重写全部记录。
+   opts.inTx=true 时复用外层事务（db.saveState 已把 state_doc 与镜像放进同一事务）。 */
+function syncToTables(state, opts) {
   ensureSchema();
   const now = new Date().toISOString();
-  const tx = db.transaction(() => {
+  const run = () => {
     const tasks = state.tasks || [];
     const ids = tasks.map(t => t.id);
     if (ids.length) {
@@ -116,21 +117,43 @@ function syncToTables(state) {
         payload_json: JSON.stringify(d),
       }));
 
+    /* 记录表：按 id 增量同步，避免每次提交整表 DELETE + 万行 upsert。
+       payload_json 完全相同且索引列已对齐的记录直接跳过；首轮会把旧镜像的
+       occ_key/status/submitted_at 一次性修正。 */
     const records = state.records || [];
-    const rids = records.map(r => r.id || (r.taskId + '|' + r.storeId + '|' + (r.key || '')));
-    if (rids.length) {
-      db.prepare(`DELETE FROM task_records WHERE id NOT IN (${rids.map(() => '?').join(',')})`).run(...rids);
-    } else {
-      db.prepare('DELETE FROM task_records').run();
-    }
-    records.forEach(r => upsert('task_records',
-      ['id', 'task_id', 'store_id', 'occ_key', 'status', 'submitted_at', 'updated_at', 'payload_json'],
-      {
-        id: r.id || (r.taskId + '|' + r.storeId + '|' + (r.key || '')), task_id: r.taskId, store_id: r.storeId,
-        occ_key: r.key || null, status: r.status || null,
-        submitted_at: r.submittedAt || r.at || null, updated_at: r.updatedAt || now,
+    const desired = new Map();
+    records.forEach(r => {
+      const id = r.id || (r.taskId + '|' + r.storeId + '|' + (r.periodKey || r.key || ''));
+      desired.set(id, {
+        id, task_id: r.taskId, store_id: r.storeId,
+        occ_key: r.periodKey || r.key || null,
+        status: r.status || (r.late ? 'late' : 'done'),
+        submitted_at: r.doneAt || r.submittedAt || r.at || null,
+        updated_at: r.updatedAt || now,
         payload_json: JSON.stringify(r),
-      }));
+      });
+    });
+    const oldRows = db.prepare('SELECT id,occ_key,status,submitted_at,payload_json FROM task_records').all();
+    const oldMap = new Map(oldRows.map(x => [x.id, x]));
+    const missing = [];
+    oldRows.forEach(x => { if (!desired.has(x.id)) missing.push(x.id); });
+    for (let i = 0; i < missing.length; i += 400) {
+      const chunk = missing.slice(i, i + 400);
+      db.prepare(`DELETE FROM task_records WHERE id IN (${chunk.map(() => '?').join(',')})`).run(...chunk);
+    }
+    const recUpsert = db.prepare(`INSERT INTO task_records
+      (id,task_id,store_id,occ_key,status,submitted_at,updated_at,payload_json)
+      VALUES (?,?,?,?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET task_id=excluded.task_id, store_id=excluded.store_id,
+        occ_key=excluded.occ_key, status=excluded.status, submitted_at=excluded.submitted_at,
+        updated_at=excluded.updated_at, payload_json=excluded.payload_json`);
+    desired.forEach(row => {
+      const old = oldMap.get(row.id);
+      if (old && old.payload_json === row.payload_json && old.occ_key === row.occ_key
+        && old.status === row.status && old.submitted_at === row.submitted_at) return;
+      recUpsert.run(row.id, row.task_id, row.store_id, row.occ_key, row.status,
+        row.submitted_at, row.updated_at, row.payload_json);
+    });
 
     const contacts = state.contacts || [];
     const cids = contacts.map(c => c.id);
@@ -171,8 +194,9 @@ function syncToTables(state) {
                   ON CONFLICT(k) DO UPDATE SET v_json=excluded.v_json, updated_at=excluded.updated_at`)
         .run(k, JSON.stringify(kv[k] === undefined ? null : kv[k]), now);
     });
-  });
-  tx();
+  };
+  if (opts && opts.inTx) run();
+  else db.transaction(run)();
 }
 
 function tableCounts() {
@@ -184,4 +208,25 @@ function tableCounts() {
   };
 }
 
-module.exports = { readState, syncToTables, tableCounts, hasTables, ensureSchema };
+/** 启动对账：镜像数量/记录索引与 state_doc 不一致时自动重建；state_doc 始终是唯一真相。 */
+function verifyAndRepair() {
+  ensureSchema();
+  const st = S.getState();
+  if (!st || !st.state) return { repaired: false, reason: 'no-state' };
+  const state = st.state;
+  const want = {
+    tasks: (state.tasks || []).length, demands: (state.demands || []).length,
+    records: (state.records || []).length, contacts: (state.contacts || []).length,
+    stores: (state.stores || []).length,
+  };
+  const have = tableCounts();
+  const badOcc = db.prepare('SELECT COUNT(*) c FROM task_records WHERE occ_key IS NULL').get().c;
+  const mismatch = ['tasks', 'demands', 'records', 'contacts', 'stores'].some((k) => want[k] !== have[k]);
+  if (!mismatch && !(want.records > 0 && badOcc > 0)) return { repaired: false, ...have };
+  const why = mismatch ? 'count-mismatch' : 'record-index-null';
+  console.log('[cwsj] split 镜像不一致（' + why + '），从 state_doc 重建', JSON.stringify({ want, have, badOcc }));
+  db.transaction(() => syncToTables(state, { inTx: true }))();
+  return { repaired: true, reason: why, before: have, after: tableCounts() };
+}
+
+module.exports = { readState, syncToTables, tableCounts, hasTables, ensureSchema, verifyAndRepair };

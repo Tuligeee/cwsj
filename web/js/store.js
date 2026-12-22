@@ -209,6 +209,13 @@ function taskActiveOn(t, date) {
   if (t.stopDate && due > atTime(t.stopDate, '23:59').getTime()) return false;
   return true;
 }
+/** 停止任务：只有截止时刻在 stoppedAt 之前的期次仍算历史；之后的期次不再产生应完成/未完成 */
+function taskStoppedBefore(t, due) {
+  if (!t || t.status !== 'stopped') return false;
+  const cut = t.stoppedAt ? new Date(t.stoppedAt).getTime()
+    : (t.stopDate ? atTime(t.stopDate, '23:59').getTime() : NaN);
+  return Number.isFinite(cut) && new Date(due).getTime() > cut;
+}
 /** 「开始显示时间」：仅每日任务有效。未到点返回 true（表示此刻不该铺开） */
 function notShownYet(task, now) {
   if (!task || task.cycle !== 'daily') return false;
@@ -438,8 +445,11 @@ function taskProgress(task, now, asOf) {
   const _joinOf = (id) => storeJoinYmd(id);
   const pday = periodDate(task, nowD);
   task.storeIds.forEach(sid => {
-    if (task.status === 'active' && !taskActiveOn(task, pday)) { res.cells.push({ storeId: sid, status: 'na' }); return; }
     const due = occDue(task, pday);
+    /* 停止后的期次不再计入考核；停止前的历史期次保留。 */
+    if (taskStoppedBefore(task, due) || (task.status === 'active' && !taskActiveOn(task, pday))) {
+      res.cells.push({ storeId: sid, status: 'na' }); return;
+    }
     /* 门店还没加入（本期到期日早于加入日）→ 不参与本期统计 */
     if (_joinOf(sid) && ymd(due) < _joinOf(sid)) { res.cells.push({ storeId: sid, status: 'na' }); return; }
     const key = occKey(task, pday);
@@ -487,6 +497,7 @@ function storeCompletion(storeId, days, now) {
       if (!t.storeIds.includes(storeId)) return;
       if (!taskActiveOn(t, day)) return;
       const due = occDue(t, day);
+      if (taskStoppedBefore(t, due)) return;
       /* 专项任务（once）没有「日」的概念，只在某一个时间点结算：
          · 到了截止当天 → 计入（交了算完成，没交算逾期未交）
          · 截止日还没到，但门店**已经提交** → 立即计入
@@ -494,7 +505,8 @@ function storeCompletion(storeId, days, now) {
              任务卡片显示 1/1、100%，考核统计却是 0 —— 2026-10-22 用户实测反馈）
          · 截止日早于统计窗口的，不再复算进来 */
       if (t.cycle === 'once' && ymd(due) !== ymd(day)) {
-        const recEarly = getRecord(t.id, storeId, 'once');
+        const recEarly0 = getRecord(t.id, storeId, 'once');
+        const recEarly = (recEarly0 && recEarly0.doneAt && new Date(recEarly0.doneAt).getTime() > nowD.getTime()) ? null : recEarly0;
         if (!recEarly) return;                       // 没交且不是截止日 → 不算
         if (ymd(due) < ymd(from)) return;            // 截止日早于窗口 → 不算
       }
@@ -502,7 +514,9 @@ function storeCompletion(storeId, days, now) {
       const sig = t.id + REC_SEP + key;
       if (seen.has(sig)) return;
       seen.add(sig);
-      const rec = getRecord(t.id, storeId, key);
+      /* 历史区间不能把区间结束后补交的记录算成区间内完成（与 taskProgress 的 asOf 口径一致）。 */
+      const rec0 = getRecord(t.id, storeId, key);
+      const rec = (rec0 && rec0.doneAt && new Date(rec0.doneAt).getTime() > nowD.getTime()) ? null : rec0;
       /* 口径（2026-10-22 用户确认，「应到 / 实到」语义）：
          · 已到截止时刻 → 一定计入「应完成」，提交了算已完成，没提交算逾期未提交
          · 未到截止时刻 → 只有「已经提交」的才计入（应完成 +1、已完成 +1）
@@ -1067,21 +1081,35 @@ async function reopenDemand(id, comment) {
 }
 
 /* ---------------- 通讯录 ---------------- */
-function upsertContact(c) {
-  if (c.id) {
-    const i = state.contacts.findIndex(x => x.id === c.id);
-    if (i >= 0) state.contacts[i] = Object.assign(state.contacts[i], c);
-  } else {
-    c.id = uid('C');
-    state.contacts.push(c);
+async function upsertContact(c) {
+  /* 2026-12-22 审计：接口失败不能先改本地并提示成功；成功后再更新 state。 */
+  if (window.__CONTACT_API__) {
+    const r = await demandApi('POST', '/api/contacts', { contact: c });
+    if (!r || !r.ok) throw new Error((r && r.msg) || '保存联系人失败');
+    const saved = r.contact || c;
+    if (saved.id) {
+      const i = state.contacts.findIndex(x => x.id === saved.id);
+      if (i >= 0) state.contacts[i] = Object.assign(state.contacts[i], saved);
+      else state.contacts.push(saved);
+    }
+    return saved;
   }
-  if (window.__CONTACT_API__) { demandApi('POST', '/api/contacts', { contact: c }); return; }
+  const target = c.id ? state.contacts.find(x => x.id === c.id) : null;
+  if (target) Object.assign(target, c);
+  else { c.id = uid('C'); state.contacts.push(c); }
   saveState();
+  return c;
 }
-function removeContact(id) {
+async function removeContact(id) {
+  if (window.__CONTACT_API__) {
+    const r = await demandApi('DELETE', '/api/contacts/' + encodeURIComponent(id));
+    if (!r || !r.ok) throw new Error((r && r.msg) || '删除联系人失败');
+    state.contacts = state.contacts.filter(c => c.id !== id);
+    return true;
+  }
   state.contacts = state.contacts.filter(c => c.id !== id);
-  if (window.__CONTACT_API__) { demandApi('DELETE', '/api/contacts/' + encodeURIComponent(id)); return; }
   saveState();
+  return true;
 }
 
 /* =========================================================
