@@ -1609,11 +1609,46 @@ function tasksFilteredForExport() {
 /* =========================================================
    数据统计
    ========================================================= */
+/* 2026-12-24：回到前台会自动 refreshFromServer 并重新 go 当前页；把用户主动选的
+   统计区间/页签按账号存进 sessionStorage，刷新后不再打回默认「本月」。不保存默认值。 */
+let _hqStatsRange = null;
+let _hqStatsTab = 'store';
+let _hqStatsUid = null;
+function _hqStatsStore(key) {
+  const uid = (typeof me !== 'undefined' && me && me.id) ? me.id : '';
+  return 'cwsj_hq_stats_v1:' + uid + ':' + key;
+}
+function _loadHqStatsRange() {
+  const uid = (typeof me !== 'undefined' && me && me.id) ? me.id : '';
+  if (_hqStatsUid !== uid) { _hqStatsUid = uid; _hqStatsRange = null; _hqStatsTab = 'store'; }
+  if (!_hqStatsRange) {
+    try {
+      const raw = sessionStorage.getItem(_hqStatsStore('range'));
+      const r = raw ? JSON.parse(raw) : null;
+      const f = r && r.from ? new Date(r.from + 'T00:00:00') : null;
+      const t = r && r.to ? new Date(r.to + 'T00:00:00') : null;
+      if (f && t && !isNaN(f.getTime()) && !isNaN(t.getTime()) && f <= t) {
+        _hqStatsRange = { from: startOfDay(f), to: startOfDay(t) };
+      }
+    } catch (_) {}
+  }
+  try {
+    const tb = sessionStorage.getItem(_hqStatsStore('tab'));
+    if (tb === 'store' || tb === 'demand' || tb === 'publish') _hqStatsTab = tb;
+  } catch (_) {}
+}
+function _saveHqStatsRange(r) {
+  try { sessionStorage.setItem(_hqStatsStore('range'), JSON.stringify({ from: ymd(r.from), to: ymd(r.to) })); } catch (_) {}
+}
+function _saveHqStatsTab(t) {
+  try { sessionStorage.setItem(_hqStatsStore('tab'), t); } catch (_) {}
+}
 function pageHqStats() {
+  _loadHqStatsRange();
   const wrap = h('div');
-  /* 统计区间：默认「本月」（1 号 ~ 今天） */
+  /* 统计区间：默认「本月」（1 号 ~ 今天）；已选过的沿用会话内选择 */
   const _now0 = new Date();
-  let range = {
+  let range = _hqStatsRange || {
     from: new Date(_now0.getFullYear(), _now0.getMonth(), 1),
     to: new Date(_now0.getFullYear(), _now0.getMonth(), _now0.getDate())
   };
@@ -1622,14 +1657,14 @@ function pageHqStats() {
   const rangeText = () => range.from.getFullYear() + '-' + String(range.from.getMonth() + 1).padStart(2, '0') + '-' + String(range.from.getDate()).padStart(2, '0')
     + ' ~ ' + range.to.getFullYear() + '-' + String(range.to.getMonth() + 1).padStart(2, '0') + '-' + String(range.to.getDate()).padStart(2, '0');
   const rangeLabel = () => rangeText() + ' · ' + rangeDays() + ' 天';
-  let tab = 'store';
+  let tab = _hqStatsTab;
   const tabsBar = h('div', { class: 'tabs chip-tabs m2-keep' });
   const body = h('div');
 
   function paint() {
     clear(tabsBar);
     [['store', '门店任务考核'], ['demand', '需求处理考核'], ['publish', '部门任务发布']].forEach(([k, l]) => {
-      tabsBar.appendChild(h('div', { class: 'tab' + (tab === k ? ' active' : ''), onclick: () => { tab = k; paint(); } }, l));
+      tabsBar.appendChild(h('div', { class: 'tab' + (tab === k ? ' active' : ''), onclick: () => { tab = k; _hqStatsTab = k; _saveHqStatsTab(k); paint(); } }, l));
     });
     clear(body);
     if (tab === 'store') paintStore();
@@ -1897,7 +1932,7 @@ function pageHqStats() {
     class: 'btn btn-sm dr-trigger', type: 'button', title: '选择统计区间',
     onclick: () => openDateRange({
       from: range.from, to: range.to,
-      onPick: r => { range = r; rangeBtn.lastChild.textContent = rangeLabel(); paint(); }
+      onPick: r => { range = r; _hqStatsRange = r; _saveHqStatsRange(r); rangeBtn.lastChild.textContent = rangeLabel(); paint(); }
     })
   }, [
     h('span', { html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4M16 3v4M3 11h18"/></svg>' }),
