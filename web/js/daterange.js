@@ -46,6 +46,14 @@ function openDateRange(opts) {
     const hi = selFrom <= end ? end : selFrom;
     return d > lo && d < hi;
   }
+  /* 只切 in 类，不重建日历 DOM：mouseenter 若重绘整块，浏览器在 mousedown/mouseup
+     之间把目标按钮换掉，click 会丢失（表现为 6 号点了、12 号怎么点都没反应）。 */
+  function paintHover() {
+    monthsBox.querySelectorAll('.dr-day[data-day]').forEach((btn) => {
+      const d = new Date(Number(btn.getAttribute('data-day')));
+      btn.classList.toggle('in', inRange(d));
+    });
+  }
 
   function paintPresets() {
     clear(presetCol);
@@ -90,13 +98,15 @@ function openDateRange(opts) {
         if (inRange(d)) cls.push('in');
         grid.appendChild(h('button', {
           class: cls.join(' '), type: 'button', text: String(d.getDate()),
+          'data-day': String(d.getTime()),
           onclick: () => {
             if (!selFrom || (selFrom && selTo)) { selFrom = d; selTo = null; }
             else if (d < selFrom) { selTo = selFrom; selFrom = d; }
             else { selTo = d; }
             hover = null; base = computeBase(); paintAll();
           },
-          onmouseenter: () => { if (selFrom && !selTo) { hover = d; paintMonths(); } }
+          onmouseenter: () => { if (selFrom && !selTo) { hover = d; paintHover(); } },
+          onmouseleave: () => { if (selFrom && !selTo && hover && sameDay(hover, d)) { hover = null; paintHover(); } }
         }));
       }
       monthsBox.appendChild(h('div', { class: 'dr-month' }, [head, week, grid]));
