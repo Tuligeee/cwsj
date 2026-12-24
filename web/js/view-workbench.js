@@ -21,8 +21,8 @@ function wbSibling(name) {
 
 /* 工作台里的工具清单
    icon 取值见 ui.js 的 ICON_PATHS
-   ⚠️ 套餐中枢（taocan）、码表核对（meter）现在还在老路径；等第二批搬进 /tool/ 时，
-      把这两行的 wbSibling('taocan') / wbSibling('meter') 改成 wbSibling('tool/taocan') 等即可。 */
+   ⚠️ 码表核对（meter）现在还在老路径；等第二批搬进 /tool/ 时，
+      把 wbSibling('meter') 改成 wbSibling('tool/meter') 即可。 */
 const WB_TOOLS = [
   {
     icon: 'inbox',
@@ -35,12 +35,6 @@ const WB_TOOLS = [
     name: '账本看板',
     desc: '投放花费 · 渠道成交 · ROI',
     url: wbSibling('tool/ledger')
-  },
-  {
-    icon: 'board',
-    name: '套餐中枢',
-    desc: '套餐库 · 绑券 · 抖音上架',
-    url: wbSibling('taocan')
   },
   {
     icon: 'checklist',
