@@ -226,6 +226,7 @@ function pageHqDemands() {
     ]));
   }
   wrap.appendChild(statBox); wrap.appendChild(listBox);
+  window.__pageRefresh = paint;
   return wrap;
 }
 
@@ -666,6 +667,7 @@ function pageHqTasks() {
 
   }
   wrap.appendChild(statBox); wrap.appendChild(listBox);
+  window.__pageRefresh = paintAll;
   return wrap;
 }
 
@@ -1511,6 +1513,7 @@ function pageHqBoard() {
 
   paint();
   wrap.appendChild(filterBox); wrap.appendChild(boardBox);
+  window.__pageRefresh = paint;
   return wrap;
 }
 
@@ -1946,6 +1949,7 @@ function pageHqStats() {
   ]);
   paint();
   wrap.appendChild(toolBar); wrap.appendChild(tabsBar); wrap.appendChild(body);
+  window.__pageRefresh = paint;
   return wrap;
 }
 
@@ -2231,6 +2235,7 @@ function pageAdmin() {
 
   /* ---------- 提醒记录（只读，管理员 + 管委会） ---------- */
   /* host 为空时挂到当前 tab 的主体；钉钉提醒页会传自己的容器进来 */
+  let nlogState = { days: 7, status: 'all', scenario: '', person: '', q: '', more: false };
   function paintNotifyLogTab(host) {
     const root = host || body;
     const ST_LABEL = { sent: '已发送', skipped: '被拦截', dry: '预演', pending: '待发', sending: '发送中', deferred: '免打扰' };
@@ -2238,12 +2243,12 @@ function pageAdmin() {
     const SCEN = { A1:'新任务',A2:'临期',A3:'逾期',A4:'催办',A5:'门店已提交',
                    B1:'待评估',B2:'待派发',B3:'已驳回',B4:'派单',B5:'待确认',B6:'已确认',B7:'退回',B8:'临近完成',
                    C1:'超期',C2:'评估堆积',C3:'确认堆积',TEST:'测试',VERIFY:'验证' };
-    const state = { days: 7, status: 'all', scenario: '', person: '', q: '', more: false };
+    const state = nlogState;
 
     const head = h('div', { class: 'row', style: { gap: '8px', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap' } });
     const info = h('span', { class: 'fhint', style: { margin: '0' }, text: '加载中' });
     const body2 = h('div', {});
-    const moreBox = h('div', { class: 'row', style: { gap: '8px', marginBottom: '10px', flexWrap: 'wrap', display: 'none' } });
+    const moreBox = h('div', { class: 'row', style: { gap: '8px', marginBottom: '10px', flexWrap: 'wrap', display: state.more ? '' : 'none' } });
 
     function chip(label, active, onClick) {
       return h('div', { class: 'tab' + (active ? ' active' : ''), style: { cursor: 'pointer' }, onclick: onClick }, label);
@@ -2260,10 +2265,10 @@ function pageAdmin() {
         stRow.appendChild(chip(l, state.status === v, () => { state.status = v; repaintChips(); load(); })));
     }
 
-    const scenSel = selectNode(Object.keys(SCEN).map(k => ({ v: k, t: SCEN[k] })), '', { placeholder: '全部场景', style: { width: '150px' } });
+    const scenSel = selectNode(Object.keys(SCEN).map(k => ({ v: k, t: SCEN[k] })), state.scenario || '', { placeholder: '全部场景', style: { width: '150px' } });
     scenSel.addEventListener('change', () => { state.scenario = scenSel.value; load(); });
-    const personInp = inputNode({ placeholder: '收件人 ID（如 ST04 / HQ17）', style: { width: '210px' } });
-    const qInp = inputNode({ placeholder: '关键词（标题/内容/任务ID）', style: { width: '230px' } });
+    const personInp = inputNode({ value: state.person || '', placeholder: '收件人 ID（如 ST04 / HQ17）', style: { width: '210px' } });
+    const qInp = inputNode({ value: state.q || '', placeholder: '关键词（标题/内容/任务ID）', style: { width: '230px' } });
     const searchBtn = h('button', { class: 'btn btn-sm', onclick: () => { state.person = personInp.value.trim(); state.q = qInp.value.trim(); load(); } }, '查询');
     moreBox.appendChild(scenSel); moreBox.appendChild(personInp); moreBox.appendChild(qInp); moreBox.appendChild(searchBtn);
 
@@ -2466,6 +2471,7 @@ function pageAdmin() {
     const info = h('span', { class: 'dg-meta', text: '加载中' });
     const tblBox = h('div');
     const searchInput = inputNode({
+      value: dq,
       placeholder: '搜索姓名 / 账号 / 钉钉名',
       oninput: e => { dq = e.target.value.trim(); render(); }
     });
@@ -3326,6 +3332,7 @@ function pageAdmin() {
 
   paint();
   wrap.appendChild(tabsBar); wrap.appendChild(body);
+  window.__pageRefresh = paint;
   return wrap;
 }
 

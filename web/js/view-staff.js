@@ -71,6 +71,7 @@ function pageStaffLog() {
   }
 
   load();
+  window.__pageRefresh = load;
   return wrap;
 }
 
@@ -218,5 +219,6 @@ function pageStaffTasks() {
   paintTable();
   wrap.appendChild(tabs);
   wrap.appendChild(box);
+  window.__pageRefresh = () => { paintTabs(); paintTable(); };
   return wrap;
 }

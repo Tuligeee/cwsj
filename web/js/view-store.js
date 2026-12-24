@@ -952,6 +952,7 @@ function pageContacts() {
   paint();
   wrap.appendChild(h('div', { class: 'ct-bar' }, [searchBox, chipsBox]));
   wrap.appendChild(listBox);
+  window.__pageRefresh = paint;
   return wrap;
 }
 
@@ -1287,6 +1288,7 @@ function pageStoreTasks() {
 
   paint();
   wrap.appendChild(periodBar); wrap.appendChild(filterBar); wrap.appendChild(statusLabel); wrap.appendChild(tabsBar); wrap.appendChild(listBox);
+  window.__pageRefresh = paint;
   return wrap;
 }
 
@@ -1385,6 +1387,7 @@ function pageAllTasks() {
 
   paint();
   wrap.appendChild(filterBar); wrap.appendChild(statusLabel); wrap.appendChild(tabsBar); wrap.appendChild(listBox);
+  window.__pageRefresh = paint;
   return wrap;
 }
 
@@ -1473,6 +1476,7 @@ function pageMyDemands() {
     ]));
   }
   wrap.appendChild(statBox); wrap.appendChild(listBox);
+  window.__pageRefresh = paint;
   return wrap;
 }
 
@@ -1633,6 +1637,7 @@ function pageStoreStats() {
   ]);
   paint();
   wrap.appendChild(toolBar); wrap.appendChild(body);
+  window.__pageRefresh = paint;
   return wrap;
 }
 async function exportStoreStats() {

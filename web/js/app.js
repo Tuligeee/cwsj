@@ -357,6 +357,7 @@ function navCounts() {
 
 function go(id, silent) {
   currentRoute = id;
+  window.__pageRefresh = null;
   const routes = isStaffUser() ? staffRoutes() : ROUTES[isStore() ? 'store' : 'hq'];
   const nav = $('#side-nav');
   clear(nav);
@@ -1074,13 +1075,36 @@ async function refreshFromServer() {
     /* 有弹窗（可能正在填提交表单）就跳过，别把用户正在写的内容冲掉 */
     if (typeof _modalStack !== 'undefined' && _modalStack && _modalStack.length) return;
     if (document.querySelector('#modal-root .modal-mask')) return;
+    const meBefore = JSON.stringify(me || null);
+    const keepRoute = currentRoute;
     const b = await Api.bootstrap();
     window.__BOOT_STATE = b.state;
     window.__BOOT_ME = b.me;
     /* 2026-12-22 审计：角色/权限/部门变更后，切回前台也要更新 me，不能只更新 state。 */
     restoreSession();
     loadState();
-    go(currentRoute || landingRoute(), true);
+    const meChanged = JSON.stringify(me || null) !== meBefore;
+    /* 2026-12-24：回前台刷新不再整页 go 重建；当前页注册了 repaint 就只重绘数据区，
+       保留筛选/搜索/页签/日期等局部状态，并恢复内容区滚动位置。 */
+    const scroller = document.querySelector('.content');
+    const keepTop = scroller ? scroller.scrollTop : 0;
+    const restoreTop = () => {
+      if (currentRoute !== keepRoute) return;
+      const c = document.querySelector('.content');
+      if (c) c.scrollTop = Math.min(keepTop, Math.max(0, c.scrollHeight - c.clientHeight));
+    };
+    const repaint = window.__pageRefresh;
+    let repainted = false;
+    if (typeof repaint === 'function') {
+      try {
+        const ret = repaint();
+        repainted = true;
+        if (ret && typeof ret.then === 'function') ret.then(restoreTop, () => {});
+      } catch (_) { repainted = false; }
+    }
+    if (meChanged || !repainted) go(currentRoute || landingRoute(), true);
+    restoreTop();
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restoreTop);
   } catch (e) { /* 静默：网络抖动不打扰门店 */ }
 }
 document.addEventListener('visibilitychange', () => {
