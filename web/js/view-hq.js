@@ -2206,14 +2206,43 @@ function pageAdmin() {
   if (!isAdmin()) return emptyNode('仅管理员可访问此页面', '🔒');
   const wrap = h('div');
   let tab = _adminTab;
-  const tabsBar = h('div', { class: 'tabs chip-tabs m2-keep' });
-  const body = h('div');
+  const ADMIN_TABS = [['store', '部门'], ['staff', '人员'], ['audit', '操作日志'], ['ding', '钉钉提醒']];
+  const tabsBar = h('div', { class: 'tabs chip-tabs m2-keep admin-tabs', role: 'tablist', 'aria-label': '管理员后台' });
+  const body = h('div', { class: 'admin-tabpanel', id: 'admin-tabpanel', role: 'tabpanel' });
+
+  function activateAdminTab(k) {
+    tab = k; _adminTab = k;
+    paint();
+    const current = tabsBar.querySelector('[role="tab"][aria-selected="true"]');
+    if (current) { try { current.focus({ preventScroll: true }); } catch (_) { current.focus(); } }
+  }
+
+  /* 页签是按钮不是 div：Tab 进入当前页签，左右方向键 / Home / End 切换，激活后焦点留在新页签。 */
+  tabsBar.addEventListener('keydown', e => {
+    const keys = ADMIN_TABS.map(x => x[0]);
+    const idx = keys.indexOf(tab);
+    if (idx < 0) return;
+    let next = -1;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (idx + 1) % keys.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (idx - 1 + keys.length) % keys.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = keys.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    activateAdminTab(keys[next]);
+  });
 
   function paint() {
     clear(tabsBar);
-    [['store', '部门'], ['staff', '人员'], ['audit', '操作日志'], ['ding', '钉钉提醒']].forEach(([k, l]) => {
-      tabsBar.appendChild(h('div', { class: 'tab' + (tab === k ? ' active' : ''), onclick: () => { tab = k; _adminTab = k; paint(); } }, l));
+    ADMIN_TABS.forEach(([k, l]) => {
+      const on = tab === k;
+      tabsBar.appendChild(h('button', {
+        class: 'tab admin-tab' + (on ? ' active' : ''), type: 'button', role: 'tab',
+        id: 'admin-tab-' + k, 'aria-selected': on ? 'true' : 'false', 'aria-controls': 'admin-tabpanel',
+        tabindex: on ? '0' : '-1', onclick: () => activateAdminTab(k)
+      }, l));
     });
+    body.setAttribute('aria-labelledby', 'admin-tab-' + tab);
     clear(body);
     if (tab === 'store') paintStoreTab();
     else if (tab === 'staff') paintStaffTab();
@@ -2626,6 +2655,8 @@ function pageAdmin() {
   /* ---------- 操作日志 ---------- */
   let aFrom = '', aTo = '', aUser = '', aQ = '';
   function paintAuditTab() {
+    const PAGE_SIZE = 50;
+    const fmt = window.AuditFormat;
     /* 默认区间：今天 00:00:00 ~ 23:59:59 */
     const now = new Date();
     const pad = n => String(n).padStart(2, '0');
@@ -2633,7 +2664,7 @@ function pageAdmin() {
     if (!aFrom) aFrom = ymd(now) + ' 00:00:00';
     if (!aTo) aTo = ymd(now) + ' 23:59:59';
 
-    /* 时间用一个框（与数据统计同一个选择器），不再并排两个输入框 */
+    /* 时间用一个框（与数据统计同一个选择器） */
     const ymdOf = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
     const parseYmd = s => { const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : new Date(); };
     let dFrom = parseYmd(aFrom), dTo = parseYmd(aTo);
@@ -2643,26 +2674,160 @@ function pageAdmin() {
       rangeText.textContent = ymdOf(dFrom) + ' ~ ' + ymdOf(dTo) + ' · ' + days + ' 天';
       aFrom = ymdOf(dFrom) + ' 00:00:00';
       aTo = ymdOf(dTo) + ' 23:59:59';
+      rangeBtn.setAttribute('aria-label', '操作时间：' + rangeText.textContent);
     }
     const rangeBtn = h('button', {
-      class: 'al-range', type: 'button', title: '选择时间区间',
+      class: 'al-range', type: 'button', title: '选择操作时间区间', 'aria-haspopup': 'dialog',
       onclick: () => openDateRange({
-        from: dFrom, to: dTo,
-        onPick: ({ from, to }) => { dFrom = from; dTo = to; syncRange(); load(); }
+        from: dFrom, to: dTo, title: '选择操作时间区间',
+        onPick: ({ from, to }) => { dFrom = from; dTo = to; syncRange(); load(true); }
       })
     }, [h('span', { class: 'al-range-ic', html: iconSvg('calendar', 14) }), rangeText]);
     syncRange();
 
-    const inUser = inputNode({ value: aUser, placeholder: '请输入操作员工' });
-    const inQ = inputNode({ value: aQ, placeholder: '请输入操作内容' });
-    const resultBox = h('div');
+    const inUser = inputNode({ value: aUser, placeholder: '姓名或门店', id: 'al-user', autocomplete: 'off' });
+    const inQ = inputNode({ value: aQ, placeholder: '动作或详情关键词', id: 'al-q', autocomplete: 'off' });
+    const btnGo = h('button', { class: 'btn btn-primary al-go', type: 'button', onclick: () => load(true) }, '查询');
+    const countEl = h('div', { class: 'al-count', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', tabindex: '-1' });
+    const orderEl = h('span', { class: 'al-order', text: '按时间倒序' });
+    const summary = h('div', { class: 'al-summary' }, [countEl, orderEl]);
+    const resultBox = h('div', { class: 'al-results', 'aria-busy': 'false' });
+    let list = [];
+    let total = 0;
+    let fetched = 0;
+    let exhausted = false;
+    let loading = false;
+    let reqSeq = 0;
 
-    function load() {
+    function renderLoading() {
+      clear(resultBox);
+      summary.hidden = true;
+      resultBox.appendChild(h('div', { class: 'al-state', role: 'status' }, [
+        h('span', { class: 'al-spin', 'aria-hidden': 'true' }),
+        h('div', { class: 'al-state-title', text: '正在读取操作记录…' })
+      ]));
+    }
+
+    function renderEmpty() {
+      clear(resultBox);
+      summary.hidden = false;
+      countEl.textContent = '共 0 条';
+      orderEl.hidden = true;
+      resultBox.appendChild(h('div', { class: 'al-state' }, [
+        h('span', { class: 'al-state-ic', 'aria-hidden': 'true', html: iconSvg('inbox', 22) }),
+        h('div', { class: 'al-state-title', text: '没有符合条件的操作记录' }),
+        h('div', { class: 'al-state-text', text: '可以扩大日期范围，或减少操作人、操作内容筛选。' })
+      ]));
+    }
+
+    function renderError(message) {
+      clear(resultBox);
+      summary.hidden = true;
+      resultBox.appendChild(h('div', { class: 'al-state al-state-error', role: 'alert' }, [
+        h('span', { class: 'al-state-ic is-error', 'aria-hidden': 'true', html: iconSvg('alert', 22) }),
+        h('div', { class: 'al-state-title', text: '操作日志读取失败' }),
+        h('div', { class: 'al-state-text', text: message || '请检查网络连接后重试。' }),
+        h('button', { class: 'btn al-retry-btn', type: 'button', onclick: () => load(true) }, '重试')
+      ]));
+    }
+
+    function buildAuditRow(row) {
+      const p = fmt.present(row, window.AUDIT_LABEL || {});
+      const event = h('div', { class: 'al-event' });
+      event.appendChild(h('span', { class: 'al-act', text: p.label }));
+      if (p.status) {
+        event.appendChild(h('span', { class: 'al-flag al-flag-danger' }, [
+          h('span', { class: 'al-flag-ic', 'aria-hidden': 'true', html: iconSvg('alert', 12) }),
+          h('span', { text: p.status })
+        ]));
+      }
+      let panel = null;
+      if (p.summary) {
+        event.appendChild(h('span', { class: 'al-sep', 'aria-hidden': 'true', text: '·' }));
+        event.appendChild(h('span', { class: 'al-detail', text: p.summary }));
+      }
+      if (p.rawDisplay) {
+        const panelId = uid('al-detail');
+        panel = h('div', { class: 'al-detail-panel', id: panelId, hidden: 'hidden' }, [
+          h('div', { class: 'al-detail-head' }, [
+            h('span', { class: 'al-detail-title', text: '原始记录' }),
+            h('code', { class: 'al-code', text: p.action })
+          ]),
+          h('pre', { class: 'al-raw', text: p.rawDisplay })
+        ]);
+        const btn = h('button', {
+          class: 'al-disclosure', type: 'button', 'aria-expanded': 'false', 'aria-controls': panelId
+        }, [
+          h('span', { class: 'al-disc-label', text: '查看详情' }),
+          h('span', { class: 'al-disc-ic', 'aria-hidden': 'true', html: iconSvg('chevron', 14) })
+        ]);
+        btn.addEventListener('click', () => {
+          const open = btn.getAttribute('aria-expanded') === 'true';
+          btn.setAttribute('aria-expanded', open ? 'false' : 'true');
+          btn.querySelector('.al-disc-label').textContent = open ? '查看详情' : '收起详情';
+          if (open) panel.setAttribute('hidden', 'hidden');
+          else panel.removeAttribute('hidden');
+        });
+        event.appendChild(btn);
+      }
+      const tdBody = h('td', { class: 'al-body' }, [event]);
+      if (panel) tdBody.appendChild(panel);
+      const at = row.at ? String(row.at) : '—';
+      return h('tr', { 'data-audit-id': row.id === null || row.id === undefined ? '' : row.id, 'data-action': p.action }, [
+        h('td', { class: 'al-time' }, h('time', { datetime: at.replace(' ', 'T'), text: at })),
+        h('td', { class: 'al-user' + (p.who === '系统' ? ' is-system' : ''), text: p.who }),
+        tdBody
+      ]);
+    }
+
+    function renderRows(fromMore) {
+      clear(resultBox);
+      summary.hidden = false;
+      orderEl.hidden = false;
+      countEl.textContent = '共 ' + total + ' 条 · 已显示 ' + list.length + ' 条';
+      const tbody = h('tbody');
+      list.forEach(row => tbody.appendChild(buildAuditRow(row)));
+      const table = h('table', { class: 'tbl al-tbl', 'aria-label': '操作日志记录' }, [
+        h('thead', {}, h('tr', {}, [
+          h('th', { class: 'al-c-time', scope: 'col', text: '操作时间' }),
+          h('th', { class: 'al-c-user', scope: 'col', text: '操作人' }),
+          h('th', { class: 'al-c-body', scope: 'col', text: '操作内容' })
+        ])),
+        tbody
+      ]);
+      resultBox.appendChild(h('div', { class: 'al-wrap' }, table));
+      if (!exhausted && fetched < total) {
+        const more = h('button', {
+          class: 'btn al-more-btn', type: 'button',
+          onclick: () => { if (!loading) load(false, true); }
+        }, '加载更多（还有 ' + Math.max(1, total - list.length) + ' 条）');
+        resultBox.appendChild(h('div', { class: 'al-foot' }, more));
+      }
+      if (fromMore) {
+        requestAnimationFrame(() => {
+          const nextBtn = resultBox.querySelector('.al-more-btn');
+          const target = nextBtn || countEl;
+          try { target.focus({ preventScroll: true }); } catch (_) { target.focus(); }
+        });
+      }
+    }
+
+    function load(reset, fromMore) {
       syncRange();
       aUser = inUser.value.trim(); aQ = inQ.value.trim();
-      clear(resultBox);
-      resultBox.appendChild(h('div', { class: 'fhint', text: '加载中' }));
-      const qs = new URLSearchParams({ limit: '200' });
+      if (!reset && (loading || !list.length)) return;
+      const seq = ++reqSeq;
+      if (reset) {
+        list = []; total = 0; fetched = 0; exhausted = false; loading = true;
+        btnGo.disabled = true;
+        resultBox.setAttribute('aria-busy', 'true');
+        renderLoading();
+      } else {
+        loading = true;
+        const oldBtn = resultBox.querySelector('.al-more-btn');
+        if (oldBtn) { oldBtn.disabled = true; oldBtn.textContent = '正在加载…'; }
+      }
+      const qs = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(reset ? 0 : fetched) });
       if (aFrom) qs.set('from', aFrom);
       if (aTo) qs.set('to', aTo);
       if (aUser) qs.set('user', aUser);
@@ -2676,53 +2841,74 @@ function pageAdmin() {
       fetch(apiUrl('/api/audit?' + qs.toString()), {
         headers: { Authorization: 'Bearer ' + localStorage.getItem('cwsj_token_v1') }
       }).then(r => r.json()).then(r => {
-        clear(resultBox);
-        if (!r.ok) { resultBox.appendChild(h('div', { class: 'fhint', text: r.msg || '读取失败' })); return; }
-        const rows = r.rows || [];
-        const tbl = h('table', { class: 'tbl al-tbl' }, [
-          h('thead', {}, h('tr', {}, [
-            h('th', { class: 'al-c-time' }, '操作时间'),
-            h('th', { class: 'al-c-user' }, '操作人'),
-            h('th', {}, '操作内容')
-          ])),
-          h('tbody', {}, rows.map(row => {
-            const label = (window.AUDIT_LABEL && AUDIT_LABEL[row.action]) || row.action;
-            const who = row.name || row.userId || '系统';
-            const detail = row.detail && row.detail !== who ? row.detail : '';
-            return h('tr', {}, [
-              h('td', { class: 'al-time', text: row.at }),
-              h('td', { class: 'al-user', text: who }),
-              h('td', { class: 'al-body' }, [
-                h('span', { class: 'al-who', text: '[' + who + ']' }),
-                h('span', { class: 'al-act', text: label }),
-                detail ? h('span', { class: 'al-detail', text: ' · ' + detail }) : null
-              ])
-            ]);
-          }))
-        ]);
-        resultBox.appendChild(h('div', { class: 'al-count', text: '共 ' + r.total + ' 条' + (rows.length < r.total ? '，显示最近 ' + rows.length + ' 条' : '') }));
-        resultBox.appendChild(h('div', { class: 'al-wrap' }, rows.length ? tbl : h('div', { class: 'al-empty', text: '这段时间没有匹配的操作记录' })));
-      }).catch(() => { clear(resultBox); resultBox.appendChild(h('div', { class: 'fhint', text: '网络错误' })); });
+        if (seq !== reqSeq) return;
+        if (!r.ok) {
+          const e = new Error(r.msg || '读取失败'); e.userFacing = true; throw e;
+        }
+        loading = false;
+        btnGo.disabled = false;
+        resultBox.setAttribute('aria-busy', 'false');
+        total = Number(r.total) || 0;
+        const incoming = r.rows || [];
+        if (reset) {
+          list = incoming.slice();
+          fetched = incoming.length;
+        } else {
+          /* 审计日志只增不删：翻页期间若来了新记录，offset 会整体后移。
+             按 id 去重，游标仍按实际取回的条数前进，避免同一条日志显示两次。 */
+          fetched += incoming.length;
+          const seen = new Set(list.map(x => x.id));
+          incoming.forEach(x => {
+            if (x && x.id !== null && x.id !== undefined) {
+              if (seen.has(x.id)) return;
+              seen.add(x.id);
+            }
+            list.push(x);
+          });
+        }
+        if (incoming.length === 0) exhausted = true;
+        /* 翻页途中新写入的日志会让旧快照的总数大于本次实际能取到的并集；
+           到底后按本次已展示的条数收口，避免出现「已显示 486 / 共 488」却没有加载按钮。 */
+        if ((exhausted || fetched >= total) && list.length < total) total = list.length;
+        if (!list.length) { renderEmpty(); return; }
+        renderRows(!!fromMore);
+      }).catch(err => {
+        if (seq !== reqSeq) return;
+        loading = false;
+        btnGo.disabled = false;
+        resultBox.setAttribute('aria-busy', 'false');
+        const msg = err && err.userFacing ? err.message : '请检查网络连接后重试。';
+        if (fromMore && list.length) {
+          renderRows(false);
+          const retryBtn = resultBox.querySelector('.al-more-btn');
+          if (retryBtn) retryBtn.textContent = '加载失败，点击重试';
+        } else {
+          renderError(msg);
+        }
+      });
     }
 
-    [inUser, inQ].forEach(el => el.addEventListener('keydown', e => { if (e.key === 'Enter') load(); }));
-    body.appendChild(h('div', { class: 'al-bar' }, [
+    [inUser, inQ].forEach(el => el.addEventListener('keydown', e => { if (e.key === 'Enter') load(true); }));
+    const page = h('div', { class: 'al-page' });
+    page.appendChild(h('div', { class: 'al-bar' }, [
       h('div', { class: 'al-f' }, [
         h('span', { class: 'al-k', text: '操作时间' }),
         rangeBtn
       ]),
-      h('div', { class: 'al-f' }, [
-        h('span', { class: 'al-k', text: '操作员工' }),
+      h('div', { class: 'al-f al-f-user' }, [
+        h('label', { class: 'al-k', for: 'al-user', text: '操作人' }),
         inUser
       ]),
       h('div', { class: 'al-f al-f-q' }, [
-        h('span', { class: 'al-k', text: '操作内容' }),
+        h('label', { class: 'al-k', for: 'al-q', text: '操作内容' }),
         inQ
       ]),
-      h('button', { class: 'btn btn-primary btn-sm al-go', onclick: load }, '查询')
+      btnGo
     ]));
-    body.appendChild(resultBox);
-    load();
+    page.appendChild(summary);
+    page.appendChild(resultBox);
+    body.appendChild(page);
+    load(true);
   }
 
   /* ---------- 门店与分区 ---------- */

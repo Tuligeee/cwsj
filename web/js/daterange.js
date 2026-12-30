@@ -3,6 +3,8 @@
 */
 function openDateRange(opts) {
   const o = opts || {};
+  const prevFocus = document.activeElement;
+  const rangeTitle = o.title || '选择统计区间';
   const today = startOfDay(new Date());
   let selFrom = o.from ? startOfDay(new Date(o.from)) : monthStart(today);
   let selTo = o.to ? startOfDay(new Date(o.to)) : today;
@@ -19,7 +21,7 @@ function openDateRange(opts) {
   let hover = null;
 
   const overlay = h('div', { class: 'dr-overlay' });
-  const panel = h('div', { class: 'dr-panel', role: 'dialog', 'aria-label': '选择日期区间' });
+  const panel = h('div', { class: 'dr-panel', role: 'dialog', 'aria-label': rangeTitle, tabindex: '-1' });
   const presetCol = h('div', { class: 'dr-presets' });
   const monthsBox = h('div', { class: 'dr-months' });
   const selText = h('span', { class: 'dr-sel' });
@@ -130,19 +132,40 @@ function openDateRange(opts) {
     }, '确定')
   ]);
 
-  panel.appendChild(h('div', { class: 'dr-head' }, [h('b', {}, '选择统计区间'), h('span', { class: 'dr-hint', text: '左右两个月份可连续翻月，点两次选起止日期' })]));
+  panel.appendChild(h('div', { class: 'dr-head' }, [h('b', {}, rangeTitle), h('span', { class: 'dr-hint', text: '左右两个月份可连续翻月，点两次选起止日期' })]));
   panel.appendChild(h('div', { class: 'dr-body' }, [presetCol, monthsBox]));
   panel.appendChild(foot);
   overlay.appendChild(panel);
   document.body.appendChild(overlay);
 
-  function onKey(e) { if (e.key === 'Escape') close(); }
+  /* 打开后把焦点移入弹层，Tab 在弹层内循环，关闭时还给触发按钮。 */
+  function focusables() {
+    return Array.from(panel.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+      .filter(el => el.getClientRects().length > 0);
+  }
+  function onKey(e) {
+    if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+    if (e.key !== 'Tab') return;
+    const f = focusables();
+    if (!f.length) { e.preventDefault(); panel.focus(); return; }
+    const first = f[0], last = f[f.length - 1], active = document.activeElement;
+    if (e.shiftKey) {
+      if (active === first || active === panel || !panel.contains(active)) { e.preventDefault(); last.focus(); }
+    } else if (active === last || !panel.contains(active)) {
+      e.preventDefault(); first.focus();
+    }
+  }
   document.addEventListener('keydown', onKey);
   function close() {
     document.removeEventListener('keydown', onKey);
     overlay.remove();
+    if (prevFocus && document.contains(prevFocus) && typeof prevFocus.focus === 'function') {
+      try { prevFocus.focus({ preventScroll: true }); } catch (_) { prevFocus.focus(); }
+    }
   }
   overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
 
   paintAll();
+  const initial = panel.querySelector('.dr-preset.on') || panel.querySelector('.dr-preset') || panel;
+  try { initial.focus({ preventScroll: true }); } catch (_) { initial.focus(); }
 }

@@ -460,22 +460,38 @@ function refreshNav() { go(currentRoute, true); }
 /* ---------------- 操作日志 ---------------- */
 var AUDIT_LABEL = {
   'login.ok': '登录成功', 'login.fail': '登录失败', 'pwd.change': '修改密码',
+  'login.ding': '钉钉登录', 'login.ding.h5': '钉钉免登', 'identity.switch': '切换身份',
   'state.save': '保存数据', 'state.deny': '保存被拒',
   'record.submit': '提交完成', 'record.revoke': '撤销提交', 'img.upload': '上传图片',
+  'video.upload': '上传视频', 'video.rotate': '旋转视频',
   'record.reject': '判定不合格', 'record.warn': '标记警告',
   'task.upsert': '新建/修改任务', 'task.patch': '调整任务', 'task.delete': '删除任务',
   'task.stop': '停止任务', 'task.resume': '恢复任务', 'import.commit': '批量导入任务',
   'demand.upsert': '提交需求', 'demand.review': '评估需求', 'demand.review.deny': '评估被拒',
-  'demand.assign': '派发需求', 'demand.complete': '完成需求', 'demand.confirm': '门店确认',
+  'demand.assign': '派发需求', 'demand.assign.deny': '派发需求被拒', 'demand.complete': '完成需求', 'demand.confirm': '门店确认',
   'demand.archive': '归档需求', 'demand.reopen': '退回重做', 'demand.delete': '删除需求',
   'demand.delete.deny': '删除需求被拒', 'demand.harddelete.deny': '物理删除被拒',
   'demand.confirm.deny': '确认被拒', 'demand.complete.deny': '完成被拒', 'demand.archive.deny': '归档被拒',
   'contact.upsert': '保存联系人', 'contact.patch': '修改联系人', 'contact.delete': '删除联系人',
   'admin.store.create': '新建门店', 'admin.store.update': '修改门店', 'admin.store.delete': '删除门店',
+  'admin.store.edit': '修改门店', 'store.sync.ding': '同步钉钉门店', 'store.sync.ding.fail': '同步钉钉门店失败',
+  'store.rekey': '迁移门店编号', 'store.manager.edit': '修改门店负责人',
   'admin.hq.create': '新建人员账号', 'admin.hq.update': '修改人员账号', 'admin.hq.delete': '删除人员账号',
-  'admin.pwd.reset': '重置密码',
-  'ding.bind': '绑定钉钉', 'ding.test': '测试钉钉提醒',
-  'snapshot.create': '创建快照', 'snapshot.restore': '恢复快照', 'change.restore': '回退改动'
+  'admin.pwd.reset': '重置密码', 'admin.boss': '修改管理职务', 'hq.keep': '保留总部人员',
+  'people.create': '新增人员档案', 'people.update': '修改人员档案', 'people.delete': '删除人员档案',
+  'staff.provision': '同步员工账号', 'staff.role': '调整人员角色', 'staff.roles': '批量调整人员角色',
+  'staff.depts.edit': '修改人员部门',
+  'ding.bind': '绑定钉钉', 'ding.unbind': '解绑钉钉', 'ding.autobind': '自动绑定钉钉',
+  'ding.autobind.batch': '批量自动绑定钉钉', 'ding.autobind.fail': '自动绑定钉钉失败',
+  'ding.refresh': '刷新钉钉通讯录', 'ding.refresh.fail': '刷新钉钉通讯录失败',
+  'ding.auto_sync': '自动同步钉钉通讯录', 'ding.auto_sync.fail': '自动同步钉钉通讯录失败',
+  'ding.restore': '恢复钉钉绑定', 'ding.test': '测试钉钉提醒',
+  'notify.config': '修改提醒配置', 'notify.clearDry': '清理预演记录',
+  'notify.flush': '执行提醒发送', 'notify.test.sent': '发送测试提醒',
+  'media.purge': '清理过期媒体', 'media.purge_task': '清理任务媒体',
+  'snapshot.create': '创建快照', 'snapshot.restore': '恢复快照', 'change.restore': '回退改动',
+  'split.read.fail': '读取拆分数据失败', 'split.repair.fail': '修复拆分数据失败',
+  'state.tasks_ignored': '忽略旧任务快照'
 };
 function openAuditLog() {
   var box = h('div', { class: 'audit-list' });
