@@ -6,7 +6,11 @@
 function toast(msg, kind) {
   const root = $('#toast-root');
   if (!root) { console.log(msg); return; }
-  const n = h('div', { class: 'toast' + (kind ? ' ' + kind : '') }, msg);
+  const n = h('div', {
+    class: 'toast' + (kind ? ' ' + kind : ''),
+    role: kind === 'err' ? 'alert' : 'status',
+    'aria-live': kind === 'err' ? 'assertive' : 'polite',
+  }, msg);
   root.appendChild(n);
   setTimeout(() => { n.style.transition = 'opacity .25s'; n.style.opacity = '0'; setTimeout(() => n.remove(), 260); }, 2400);
 }
@@ -1829,4 +1833,3 @@ function timelineNode(logs) {
   });
   return ul;
 }
-

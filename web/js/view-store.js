@@ -173,21 +173,29 @@ function openDoneModal(item, onDone) {
   let excuse = null;
   let excuseGroup = null;
   if (willBeLate) {
+    const idBase = 'excuse-' + String(t.id || 'task').replace(/[^a-zA-Z0-9_-]/g, '') + '-' + Date.now().toString(36);
+    const excuseId = idBase + '-reason';
+    const hintId = idBase + '-hint';
     excuse = textareaNode({
-      rows: '3', maxlength: '500',
+      id: excuseId, class: 'textarea excuse-reason-input', rows: '3', maxlength: '500',
+      'aria-describedby': hintId,
       placeholder: '选填。例如：总部资料晚到、系统故障、突发情况等，请说明造成本次推迟的具体原因。'
     });
     if (prevExcuse && prevExcuse.reason) excuse.value = prevExcuse.reason;
     const excuseHint = !prevExcuse
-      ? '填了会交任务发布人审批：通过按正常提交计；驳回或待审批期间仍按逾期计。不填则直接按逾期提交。'
+      ? '填了交发布人审批：通过按正常提交计；待审批或驳回仍按逾期。不填则直接按逾期提交。'
       : prevExcuse.status === 'pending'
-        ? '当前正在等待发布人审批，期间仍按逾期计。修改并保存后会重新提交审批。'
+        ? '等待发布人审批，期间仍按逾期计。修改并保存会重新提交审批。'
         : prevExcuse.status === 'approved'
-          ? '发布人已批准上一版提交，已视同按时；再次修改并保存会撤销该批准，需发布人重新审批。'
+          ? '发布人已批准上一版；再次保存会撤销原批准，需发布人重新审批。'
           : prevExcuse.status === 'rejected'
-            ? '上一次申请已被发布人驳回；保留或修改原因并保存会重新提交审批，清空原因则按普通逾期提交。'
+            ? '上次申请已被驳回。保留原因并保存会重新申请；清空原因则按普通逾期提交。'
             : '本次保存后会重新提交发布人审批；待审批期间仍按逾期计。';
-    excuseGroup = fgroup('延期原因（选填）', excuse, excuseHint);
+    excuseGroup = h('div', { class: 'fgroup' }, [
+      h('label', { for: excuseId }, '延期原因（选填）'),
+      excuse,
+      h('div', { class: 'fhint excuse-hint', id: hintId, text: excuseHint }),
+    ]);
   }
 
   const inst = openModal({

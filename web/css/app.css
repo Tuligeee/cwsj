@@ -9,13 +9,25 @@
   --text:#232B3A;       --text-2:#5A6478;     --text-3:#949EB2;
   --line:#E3E8F1;       --line-2:#EFF2F8;   --control-line:#7C8AA0;
   --ok:#0F9D58;         --ok-bg:#E6F6EE;      --ok-tx:#0B7A44;
-  --warn:#C98A00;       --warn-bg:#FFF4DC;    --warn-tx:#9A6A00;
-  --danger:#DC3D42;     --danger-bg:#FDECEC;  --danger-tx:#A82A2E;
+  --warn:#C98A00;       --warn-bg:#FFF4DC;    --warn-tx:#8A5F00;
+  --danger:#D1383D;     --danger-600:#B52E32; --danger-bg:#FDECEC;  --danger-tx:#A82A2E;
   --info:#1F7FE8;       --info-bg:#E7F1FD;    --info-tx:#1663B8;
   --gold:#F0A92B;
   --radius:12px; --radius-sm:8px;
   --shadow:0 1px 2px rgba(16,24,40,.05), 0 6px 20px rgba(16,24,40,.06);
   --shadow-lg:0 12px 40px rgba(16,24,40,.16);
+  /* 交互语义：填充按钮用独立角色令牌，不拿「深色主题下的文字链接色」直接垫白字 */
+  --action-primary-bg:var(--brand); --action-primary-hover:var(--brand-600);
+  --action-on-primary:#FFFFFF;
+  --action-danger-bg:var(--danger); --action-danger-hover:var(--danger-600);
+  --action-on-danger:#FFFFFF;
+  /* 间距 / 字号 / 控件尺寸：新增界面只消费令牌，不散落裸值 */
+  --space-0-5:2px; --space-1:4px; --space-1-5:6px; --space-2:8px;
+  --space-2-5:10px; --space-3:12px; --space-3-5:14px; --space-4:16px; --space-5:20px;
+  --fs-xs:12px; --fs-sm:13px; --fs-md:14px; --fs-lg:16px;
+  --control-h-sm:36px; --control-h-touch:44px;
+  --focus-ring-width:2px; --focus-ring-offset:2px;
+  --layout-queue-max:980px;
 }
 [data-theme="dark"]{
   --brand:#6E86F7;      --brand-600:#5B75F0;  --brand-50:#1E2740;
@@ -28,6 +40,9 @@
   --info:#5AA9F5;       --info-bg:#132A44;    --info-tx:#8CC5FA;
   --shadow:0 1px 2px rgba(0,0,0,.4), 0 6px 20px rgba(0,0,0,.35);
   --shadow-lg:0 12px 40px rgba(0,0,0,.55);
+  /* 深色下 --brand 为文字提亮，填充按钮改用较深的蓝/红，白字与深色表面都过线。 */
+  --action-primary-bg:#4664E8; --action-primary-hover:#4F6BED;
+  --action-danger-bg:#C8323A; --action-danger-hover:#D1383D;
 }
 
 *{box-sizing:border-box;}
@@ -212,10 +227,11 @@ body:has(#stg-banner) .content:has(> .board-page){padding-bottom:48px;}
   cursor:pointer;font-size:13px;font-weight:400;transition:background-color .15s var(--ease),color .15s var(--ease),border-color .15s var(--ease),box-shadow .15s var(--ease);white-space:nowrap;display:inline-flex;align-items:center;gap:6px;
 }
 .btn:hover{background:var(--panel-3);border-color:var(--text-3);}
-.btn-primary{background:var(--brand);border-color:var(--brand);color:#fff;}
-.btn-primary:hover{background:var(--brand-600);border-color:var(--brand-600);}
-.btn-danger{background:var(--danger);border-color:var(--danger);color:#fff;}
-.btn-danger:hover{opacity:.88;}
+.btn-primary{background:var(--action-primary-bg);border-color:var(--action-primary-bg);color:var(--action-on-primary);}
+.btn-primary:hover{background:var(--action-primary-hover);border-color:var(--action-primary-hover);}
+.btn-danger{background:var(--action-danger-bg);border-color:var(--action-danger-bg);color:var(--action-on-danger);}
+.btn-danger:hover{background:var(--action-danger-hover);border-color:var(--action-danger-hover);}
+.btn:focus-visible{outline:var(--focus-ring-width) solid var(--brand);outline-offset:var(--focus-ring-offset);}
 .btn-ok{background:var(--ok);border-color:var(--ok);color:#fff;}
 .btn-ok:hover{opacity:.88;}
 .btn-ghost{background:transparent;border-color:transparent;color:var(--text-2);}
@@ -2994,63 +3010,105 @@ html.booting #login-view{display:none !important;}
 @media (prefers-reduced-motion: reduce){
   .modal-mask,.modal,.assess-input{animation:none;transition:none;}
 }
-
-/* ================= 逾期理由审批（2026-12-31） ================= */
-.excuse-page{max-width:980px;}
-.excuse-lead{margin-bottom:14px;}
-.excuse-lead-t{font-size:16px;font-weight:700;color:var(--text);line-height:1.45;}
-.excuse-lead-s{margin-top:3px;font-size:12.5px;color:var(--text-2);line-height:1.65;}
-.excuse-list{display:flex;flex-direction:column;gap:14px;}
+/* ================= 逾期理由审批（2026-12-31） =================
+   方向：克制的内部审批工作台。白色面板靠留白、字号与分隔组织，
+   不再堆叠成功绿/警示条；颜色只表达语义，全部走现有亮色主题令牌。 */
+.excuse-page{max-width:var(--layout-queue-max);}
+.excuse-lead{margin-bottom:var(--space-4);}
+.excuse-lead-t{
+  margin:0;font-size:var(--fs-md);font-weight:600;color:var(--text-2);
+  line-height:1.5;letter-spacing:.01em;
+}
+.excuse-lead-count{
+  display:inline-block;margin:0 var(--space-1);font-size:var(--fs-lg);font-weight:700;
+  color:var(--brand);font-variant-numeric:tabular-nums;line-height:1.35;
+}
+.excuse-lead-s{margin-top:var(--space-0-5);font-size:var(--fs-xs);color:var(--text-2);line-height:1.65;}
+.excuse-list{display:flex;flex-direction:column;gap:var(--space-3);}
 .excuse-card{
-  background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--warn);
-  border-radius:var(--radius);box-shadow:var(--shadow);padding:18px 20px;
+  background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+  box-shadow:var(--shadow);padding:var(--space-5);
 }
-.excuse-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px;}
-.excuse-task{font-size:16px;font-weight:700;line-height:1.45;color:var(--text);overflow-wrap:anywhere;}
-.excuse-meta{margin-top:3px;font-size:12px;color:var(--text-3);overflow-wrap:anywhere;}
+.excuse-card-head{
+  display:flex;align-items:flex-start;justify-content:space-between;
+  gap:var(--space-3);margin-bottom:var(--space-3);
+}
+.excuse-task{
+  margin:0;font-size:var(--fs-lg);font-weight:700;line-height:1.45;
+  color:var(--text);overflow-wrap:anywhere;
+}
+.excuse-meta{
+  margin-top:var(--space-1);font-size:var(--fs-xs);line-height:1.55;
+  color:var(--text-2);overflow-wrap:anywhere;
+}
 .excuse-facts{
-  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;
-  padding:11px 14px;background:var(--panel-2);border-radius:10px;
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:var(--space-3);margin:0;padding:var(--space-3) var(--space-4);
+  background:var(--panel-2);border-radius:var(--radius-sm);
 }
-.excuse-fact{display:flex;flex-direction:column;gap:2px;min-width:0;}
-.excuse-fact-k{font-size:11.5px;color:var(--text-3);line-height:1.45;}
-.excuse-fact-v{font-size:13px;color:var(--text);font-weight:600;line-height:1.5;overflow-wrap:anywhere;}
+.excuse-fact{display:flex;flex-direction:column;gap:var(--space-0-5);min-width:0;}
+.excuse-fact-k{
+  margin:0;font-size:var(--fs-xs);color:var(--text-2);line-height:1.5;
+}
+.excuse-fact-v{
+  margin:0;font-size:var(--fs-sm);color:var(--text);font-weight:600;
+  line-height:1.55;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;
+}
 .excuse-reason{
-  margin-top:13px;padding:11px 14px;background:var(--warn-bg);border-radius:10px;
+  margin-top:var(--space-3);padding:var(--space-3) var(--space-4);
+  background:var(--warn-bg);border-radius:var(--radius-sm);
 }
-.excuse-reason-k{font-size:11.5px;font-weight:700;color:var(--warn-tx);letter-spacing:.2px;}
+.excuse-reason-k{
+  font-size:var(--fs-xs);font-weight:700;color:var(--warn-tx);letter-spacing:.02em;
+}
 .excuse-reason-v{
-  margin-top:4px;font-size:14px;line-height:1.72;color:var(--text);
+  margin-top:var(--space-1);font-size:var(--fs-md);line-height:1.72;color:var(--text);
   white-space:pre-wrap;overflow-wrap:anywhere;
 }
-.excuse-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center;}
-.excuse-actions .btn{min-height:34px;}
-
-.excuse-note{
-  margin:8px 0 10px;padding:9px 12px;border-radius:10px;border:1px solid var(--line);
-  background:var(--panel-2);
+.excuse-actions{
+  display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-4);align-items:center;
 }
-.excuse-note.is-pending{background:var(--warn-bg);border-color:rgba(201,138,0,.22);}
-.excuse-note.is-approved{background:var(--ok-bg);border-color:rgba(15,157,88,.20);}
-.excuse-note.is-rejected{background:var(--danger-bg);border-color:rgba(220,61,66,.20);}
-.excuse-note-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 9px;}
-.excuse-note-meta{font-size:12px;color:var(--text-2);line-height:1.55;}
+.excuse-actions .btn,.modal .btn{min-height:var(--control-h-sm);}
+
+/* 门店 / 发布人的提交记录里复用同一套审批留痕 */
+.excuse-note{
+  margin:var(--space-2) 0 var(--space-3);padding:var(--space-2) var(--space-3);
+  border-radius:var(--radius-sm);border:1px solid var(--line);background:var(--panel-2);
+}
+.excuse-note.is-pending{background:var(--warn-bg);}
+.excuse-note.is-approved{background:var(--ok-bg);}
+.excuse-note.is-rejected{background:var(--danger-bg);}
+.excuse-note-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5) var(--space-2);}
+.excuse-note-meta{font-size:var(--fs-xs);color:var(--text-2);line-height:1.55;}
 .excuse-note-reason{
-  margin-top:6px;font-size:13px;line-height:1.68;color:var(--text);
+  margin-top:var(--space-1-5);font-size:var(--fs-sm);line-height:1.68;color:var(--text);
   white-space:pre-wrap;overflow-wrap:anywhere;
 }
 .excuse-note-k{color:var(--text-2);}
 
-@media (max-width:900px){
+/* 延期原因是决策信息，不是装饰提示：用正文次级文字保证 AA。 */
+.fhint.excuse-hint{font-size:var(--fs-xs);color:var(--text-2);line-height:1.6;margin-top:var(--space-1-5);}
+.excuse-reason-input::placeholder{color:var(--text-2);opacity:1;}
+/* 空状态是流程结果说明，不是装饰占位；沿用次级正文色。 */
+.excuse-empty{color:var(--text-2);}
+.excuse-empty .eico-svg{color:var(--text-2);}
+
+@media (max-width:900px){ /* ds-allow-hardcode: 媒体查询断点不可使用 CSS 变量 */
   /* 手机底栏保持原有三页；审批入口走站内消息 / 钉钉提醒 / 「更多」。 */
   .nav-item[data-nav="hq-excuses"]{display:none;}
 }
-@media (max-width:720px){
-  .excuse-card{padding:14px 14px 15px;}
-  .excuse-card-head{flex-direction:column;gap:8px;}
-  .excuse-task{font-size:15px;}
-  .excuse-facts{grid-template-columns:1fr 1fr;gap:10px 12px;padding:10px 12px;}
-  .excuse-actions .btn-primary,.excuse-actions .btn-danger{flex:1 1 120px;}
+@media (max-width:720px){ /* ds-allow-hardcode: 媒体查询断点不可使用 CSS 变量 */
+  .excuse-card{padding:var(--space-4);}
+  .excuse-card-head{flex-direction:column;gap:var(--space-2);}
+  .excuse-facts{
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    gap:var(--space-2) var(--space-3);padding:var(--space-3);
+  }
+  .excuse-actions .btn,.modal .btn{min-height:var(--control-h-touch);}
+  .excuse-actions .btn-primary,.excuse-actions .btn-danger{flex:1 1 0;}
   .excuse-actions .btn-ghost{flex:1 1 100%;}
-  .excuse-note{margin:8px 0 10px;padding:9px 10px;}
+  .excuse-note{
+    margin:var(--space-2) 0 var(--space-3);
+    padding:var(--space-2) var(--space-2-5);
+  }
 }

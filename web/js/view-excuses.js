@@ -91,17 +91,21 @@ function pageHqExcuses() {
   function paint() {
     clear(wrap);
     if (!isHq()) {
-      wrap.appendChild(emptyNode('只有任务发布人可以审批延期理由', null, 'shield'));
+      const denied = emptyNode('只有任务发布人可以审批延期理由', null, 'shield');
+      denied.classList.add('excuse-empty'); denied.setAttribute('role', 'status');
+      wrap.appendChild(denied);
       return;
     }
     const list = pendingExcuseEntries();
     if (!list.length) {
-      wrap.appendChild(emptyNode('没有待审批的逾期理由', null, 'checklist'));
+      const empty = emptyNode('没有待审批的逾期理由', null, 'checklist');
+      empty.classList.add('excuse-empty'); empty.setAttribute('role', 'status'); empty.setAttribute('tabindex', '-1');
+      wrap.appendChild(empty);
       return;
     }
     wrap.appendChild(h('div', { class: 'excuse-lead' }, [
-      h('div', { class: 'excuse-lead-t', text: '待你审批 ' + list.length + ' 条' }),
-      h('div', { class: 'excuse-lead-s', text: '只显示你发布的任务。待审批期间仍按逾期；通过后按正常提交计，驳回则仍按逾期提交。' }),
+      h('h2', { class: 'excuse-lead-t' }, ['待你审批 ', h('span', { class: 'excuse-lead-count', text: String(list.length) }), ' 条']),
+      h('div', { class: 'excuse-lead-s', text: '只显示你发布的任务。通过前仍按逾期计，通过后才视同按时。' }),
     ]));
 
     const box = h('div', { class: 'excuse-list' });
@@ -114,6 +118,8 @@ function pageHqExcuses() {
       async function decide(decision) {
         if (approveBtn) approveBtn.disabled = true;
         if (rejectBtn) rejectBtn.disabled = true;
+        const cardEl = approveBtn && approveBtn.closest('.excuse-card');
+        if (cardEl) cardEl.setAttribute('aria-busy', 'true');
         try {
           await Api.decideExcuse({
             taskId: rec.taskId, storeId: rec.storeId, periodKey: rec.periodKey,
@@ -121,7 +127,12 @@ function pageHqExcuses() {
           });
           await reloadAfterVerdict();
           toast(decision === 'approve' ? '已通过，本次按正常提交计' : '已驳回，本次按逾期提交计', 'ok');
+          /* 键盘连续审批：焦点交给下一条的主操作；全部处理完则落在空状态播报区。 */
+          const next = document.querySelector('.excuse-card .excuse-actions .btn-primary')
+            || document.querySelector('.excuse-empty[tabindex]');
+          if (next) next.focus();
         } catch (err) {
+          if (cardEl) cardEl.removeAttribute('aria-busy');
           if (document.body.contains(approveBtn)) {
             if (approveBtn) approveBtn.disabled = false;
             if (rejectBtn) rejectBtn.disabled = false;
@@ -160,21 +171,23 @@ function pageHqExcuses() {
       }, '查看提交内容');
 
       const info = (k, v) => h('div', { class: 'excuse-fact' }, [
-        h('span', { class: 'excuse-fact-k', text: k }),
-        h('span', { class: 'excuse-fact-v', text: v }),
+        h('dt', { class: 'excuse-fact-k', text: k }),
+        h('dd', { class: 'excuse-fact-v', text: v }),
       ]);
+      const titleId = 'excuse-task-' + String(e.id || rec.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
 
       box.appendChild(h('article', {
         class: 'excuse-card', dataset: { excuseId: e.id || '', taskId: t.id || '', storeId: rec.storeId || '' },
+        'aria-labelledby': titleId,
       }, [
         h('div', { class: 'excuse-card-head' }, [
           h('div', { style: { minWidth: '0' } }, [
-            h('div', { class: 'excuse-task', text: t.title }),
+            h('h3', { class: 'excuse-task', id: titleId, text: t.title }),
             h('div', { class: 'excuse-meta', text: t.dept + ' · ' + (t.creatorName || '') + ' 发布 · ' + (CYCLE_LABEL[t.cycle] || '') }),
           ]),
           tagNode('待审批 · 暂计逾期', 'tag-yellow'),
         ]),
-        h('div', { class: 'excuse-facts' }, [
+        h('dl', { class: 'excuse-facts' }, [
           info('门店', en.storeName),
           info('本期截止', _excuseDateText(dueD)),
           info('提交时间', _excuseDateText(submitD)),
@@ -184,7 +197,7 @@ function pageHqExcuses() {
           h('div', { class: 'excuse-reason-k', text: '延期原因' }),
           h('div', { class: 'excuse-reason-v', text: e.reason || '（原文缺失，请刷新后重试）' }),
         ]),
-        h('div', { class: 'excuse-actions' }, [
+        h('div', { class: 'excuse-actions', role: 'group', 'aria-label': '审批操作' }, [
           approveBtn, rejectBtn, viewBtn,
         ]),
       ]));
