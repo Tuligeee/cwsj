@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node src/server.js",
     "seed": "node src/seed.js",
-    "test:unit": "node tests/unit-node.js",
+    "test:unit": "node tests/unit-node.js && node tests/late-excuse.test.js",
+    "test:late-excuse": "node tests/late-excuse.test.js",
     "test:ding": "node tests/ding-login.test.js",
     "test:reset": "node tests/reset-fixtures.js",
     "test:e2e": "bash tests/run-e2e.sh",

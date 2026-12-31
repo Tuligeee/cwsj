@@ -318,6 +318,8 @@ body:has(#stg-banner) .content:has(> .board-page){padding-bottom:48px;}
 }
 .done-box .db-t{font-weight:700;margin-bottom:3px;display:flex;justify-content:space-between;gap:10px;}
 .done-box .db-c{color:var(--text-2);white-space:pre-wrap;word-break:break-word;}
+/* 待审批、被驳回、普通逾期：仍按逾期，不用成功态的绿色。 */
+.done-box.is-late{background:var(--warn-bg);color:var(--warn-tx);}
 
 .empty{
   text-align:center;padding:56px 20px;color:var(--text-3);font-size:13px;
@@ -2993,3 +2995,62 @@ html.booting #login-view{display:none !important;}
   .modal-mask,.modal,.assess-input{animation:none;transition:none;}
 }
 
+/* ================= 逾期理由审批（2026-12-31） ================= */
+.excuse-page{max-width:980px;}
+.excuse-lead{margin-bottom:14px;}
+.excuse-lead-t{font-size:16px;font-weight:700;color:var(--text);line-height:1.45;}
+.excuse-lead-s{margin-top:3px;font-size:12.5px;color:var(--text-2);line-height:1.65;}
+.excuse-list{display:flex;flex-direction:column;gap:14px;}
+.excuse-card{
+  background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--warn);
+  border-radius:var(--radius);box-shadow:var(--shadow);padding:18px 20px;
+}
+.excuse-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px;}
+.excuse-task{font-size:16px;font-weight:700;line-height:1.45;color:var(--text);overflow-wrap:anywhere;}
+.excuse-meta{margin-top:3px;font-size:12px;color:var(--text-3);overflow-wrap:anywhere;}
+.excuse-facts{
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;
+  padding:11px 14px;background:var(--panel-2);border-radius:10px;
+}
+.excuse-fact{display:flex;flex-direction:column;gap:2px;min-width:0;}
+.excuse-fact-k{font-size:11.5px;color:var(--text-3);line-height:1.45;}
+.excuse-fact-v{font-size:13px;color:var(--text);font-weight:600;line-height:1.5;overflow-wrap:anywhere;}
+.excuse-reason{
+  margin-top:13px;padding:11px 14px;background:var(--warn-bg);border-radius:10px;
+}
+.excuse-reason-k{font-size:11.5px;font-weight:700;color:var(--warn-tx);letter-spacing:.2px;}
+.excuse-reason-v{
+  margin-top:4px;font-size:14px;line-height:1.72;color:var(--text);
+  white-space:pre-wrap;overflow-wrap:anywhere;
+}
+.excuse-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center;}
+.excuse-actions .btn{min-height:34px;}
+
+.excuse-note{
+  margin:8px 0 10px;padding:9px 12px;border-radius:10px;border:1px solid var(--line);
+  background:var(--panel-2);
+}
+.excuse-note.is-pending{background:var(--warn-bg);border-color:rgba(201,138,0,.22);}
+.excuse-note.is-approved{background:var(--ok-bg);border-color:rgba(15,157,88,.20);}
+.excuse-note.is-rejected{background:var(--danger-bg);border-color:rgba(220,61,66,.20);}
+.excuse-note-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 9px;}
+.excuse-note-meta{font-size:12px;color:var(--text-2);line-height:1.55;}
+.excuse-note-reason{
+  margin-top:6px;font-size:13px;line-height:1.68;color:var(--text);
+  white-space:pre-wrap;overflow-wrap:anywhere;
+}
+.excuse-note-k{color:var(--text-2);}
+
+@media (max-width:900px){
+  /* 手机底栏保持原有三页；审批入口走站内消息 / 钉钉提醒 / 「更多」。 */
+  .nav-item[data-nav="hq-excuses"]{display:none;}
+}
+@media (max-width:720px){
+  .excuse-card{padding:14px 14px 15px;}
+  .excuse-card-head{flex-direction:column;gap:8px;}
+  .excuse-task{font-size:15px;}
+  .excuse-facts{grid-template-columns:1fr 1fr;gap:10px 12px;padding:10px 12px;}
+  .excuse-actions .btn-primary,.excuse-actions .btn-danger{flex:1 1 120px;}
+  .excuse-actions .btn-ghost{flex:1 1 100%;}
+  .excuse-note{margin:8px 0 10px;padding:9px 10px;}
+}

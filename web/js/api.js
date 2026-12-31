@@ -151,6 +151,12 @@
       if (typeof r.version === 'number') version = r.version;
       return r;
     },
+    /* 逾期理由审批：只有任务发布人可操作；decision = 'approve' | 'reject' */
+    async decideExcuse(payload) {
+      const r = await request('POST', '/api/record/excuse', payload);
+      if (typeof r.version === 'number') version = r.version;
+      return r;
+    },
 
     /* ---- 管理员后台：门店与人员账号 ----
        服务端是权威：接口返回最新 state，前端就地替换，避免「本地改了、库没改」 */

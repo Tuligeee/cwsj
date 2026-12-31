@@ -62,7 +62,8 @@ const ROUTES = {
             { cycle: 'all', label: '全部' }
           ]
         },
-        { id: 'hq-board', label: '任务督办看板', iconKey: 'board' }
+        { id: 'hq-board', label: '任务督办看板', iconKey: 'board' },
+        { id: 'hq-excuses', label: '逾期审批', iconKey: 'alert' }
       ]
     },
     {
@@ -97,6 +98,7 @@ const PAGE_TITLE = {
   'hq-demands': ['门店提需', '评估 → 派发 → 处理 → 门店确认'],
   'hq-tasks': ['任务管理', '左侧「任务管理」展开可选每日/每周/每月/专项/全部 · 默认看我发布的'],
   'hq-board': ['任务督办看板', '任务 × 门店矩阵，快速定位逾期门店'],
+  'hq-excuses': ['逾期审批', '发布人审批本任务的延期理由 · 通过视同按时，驳回仍计逾期'],
   'hq-contacts': ['通讯录', '管理公司各部门职责与对接人 · 由人事部维护'],
   'hq-stats': ['数据统计与考核', '门店任务完成 + 管理公司需求处理数据'],
   admin: ['管理员后台', '部门 · 人员 · 操作日志 · 钉钉提醒'],
@@ -161,6 +163,7 @@ function navBadge(id) {
       return visibleDemands().filter(d => d.storeId === me.id && d.status === 'completed').length;
     }
   } else {
+    if (id === 'hq-excuses') return pendingExcuseCount();
     if (id === 'hq-demands') {
       let n = 0;
       if (isCommittee()) n += visibleDemands().filter(d => d.status === 'pending' || d.status === 'approved').length;
@@ -272,6 +275,23 @@ function renderUserChip() {
 /* ---------------- 路由 ---------------- */
 /* ---------- 深链接：钉钉消息里的 #task=<id> / #demand=<id> ---------- */
 function applyDeepLink() {
+  /* 审批提醒：#excuses=<申请id> → 打开发布人的待审批队列并定位到这一条。 */
+  const exm = (location.hash || '').match(/^#excuses(?:=([^&]+))?/);
+  if (exm) {
+    if (!me) { setTimeout(applyDeepLink, 500); return; }
+    if (isStoreSide()) return;
+    go('hq-excuses');
+    const eid = exm[1] ? decodeURIComponent(exm[1]) : '';
+    if (!eid) return;
+    let exTries = 0;
+    const exTick = () => {
+      const el = Array.prototype.slice.call(document.querySelectorAll('[data-excuse-id]')).find(n => n.dataset.excuseId === eid);
+      if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.classList.add('deep-hit'); return; }
+      if (exTries++ < 12) setTimeout(exTick, 150);
+    };
+    setTimeout(exTick, 250);
+    return;
+  }
   const m = (location.hash || '').match(/^#(task|demand)=([^&]+)(?:&(fill=1))?/);
   if (!m) return;
   if (!me) { setTimeout(applyDeepLink, 500); return; }   /* 还没登录/还没拉到数据，稍后再试 */
@@ -463,6 +483,7 @@ var AUDIT_LABEL = {
   'login.ding': '钉钉登录', 'login.ding.h5': '钉钉免登', 'identity.switch': '切换身份',
   'state.save': '保存数据', 'state.deny': '保存被拒',
   'record.submit': '提交完成', 'record.revoke': '撤销提交', 'img.upload': '上传图片',
+  'record.excuse.approve': '逾期理由审批通过', 'record.excuse.reject': '逾期理由审批驳回',
   'video.upload': '上传视频', 'video.rotate': '旋转视频',
   'record.reject': '判定不合格', 'record.warn': '标记警告',
   'task.upsert': '新建/修改任务', 'task.patch': '调整任务', 'task.delete': '删除任务',
@@ -1129,5 +1150,4 @@ document.addEventListener('visibilitychange', () => {
 });
 
 document.addEventListener('DOMContentLoaded', boot);
-
 

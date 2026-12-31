@@ -286,6 +286,66 @@ function openVerdict(rec) {
 function warnCountOf(rec) {
   return ((rec && rec.verdicts) || []).filter(function (v) { return v.kind === 'warn'; }).length;
 }
+
+/* ---------- 逾期说明 / 发布人审批（2026-12-31） ----------
+   rec.late = 实际是否晚交，永不被审批改写。
+   rec.excuses = 按时间追加的申请；只看最后一条是不是 approved：
+     approved   → 考核视同按时（算完成、计入按时率、不扣逾期分）
+     pending    → 待发布人审批，仍按逾期
+     rejected   → 发布人驳回，仍按逾期
+     superseded → 被新的提交版本取代，不再生效
+   老记录没有 excuses 字段，等价于普通提交，不影响任何旧口径。 */
+function excuseLatest(rec) {
+  var arr = (rec && Array.isArray(rec.excuses)) ? rec.excuses : [];
+  return arr.length ? arr[arr.length - 1] : null;
+}
+function isExcuseApproved(rec) {
+  var e = excuseLatest(rec);
+  return !!(e && e.status === 'approved');
+}
+function isExcusePending(rec) {
+  var e = excuseLatest(rec);
+  return !!(e && e.status === 'pending');
+}
+function isActuallyLate(rec, due) {
+  if (!rec) return false;
+  if (rec.late) return true;
+  if (!due || !rec.doneAt) return false;
+  return new Date(rec.doneAt).getTime() > new Date(due).getTime() + 60000;
+}
+/** 考核口径：只有当前申请已批准才不算逾期；待审批和驳回都仍按逾期。 */
+function isEffectivelyLate(rec, due) {
+  return isActuallyLate(rec, due) && !isExcuseApproved(rec);
+}
+/** 一笔提交的时效展示态：ontime / excused（延期获批，视同按时）/ pending（待审批，仍逾期）/ rejected（驳回，仍逾期）/ late（普通逾期）。 */
+function timelinessState(rec, due) {
+  if (!rec) return '';
+  if (isExcuseApproved(rec)) return 'excused';
+  if (!isActuallyLate(rec, due)) return 'ontime';
+  if (isExcusePending(rec)) return 'pending';
+  var e = excuseLatest(rec);
+  if (e && e.status === 'rejected') return 'rejected';
+  return 'late';
+}
+function timelinessLabel(rec, due) {
+  var s = timelinessState(rec, due);
+  if (s === 'excused') return '延期已批准 · 视同按时';
+  if (s === 'pending') return '逾期待审批';
+  if (s === 'rejected') return '逾期提交 · 延期被驳回';
+  if (s === 'late') return '逾期提交';
+  if (s === 'ontime') return '按时提交';
+  return '';
+}
+function timelinessShort(rec, due) {
+  var s = timelinessState(rec, due);
+  if (s === 'excused') return '延期已批准';
+  if (s === 'pending') return '逾期待审批';
+  if (s === 'rejected') return '逾期提交（已驳回）';
+  if (s === 'late') return '逾期提交';
+  if (s === 'ontime') return '按时提交';
+  return '';
+}
+
 /** 门店考核得分（纯函数）
     新配置：c.byCycle 存在时按周期加权；旧测试仍走原单层公式。 */
 function assessScore(cfg, c) {

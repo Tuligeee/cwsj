@@ -65,9 +65,14 @@ function redactTask(t) {
   return o;
 }
 
-/** 记录脱敏：只保留统计需要的字段（内容/图片/说明一律不给） */
+/** 记录脱敏：只保留统计需要的字段（内容/图片/说明/延期理由一律不给）。
+    延期只露审批状态：考核要用「已批准视同按时」，但不能把理由带给无权人。 */
 function stripRecord(r) {
-  return { id: r.id, taskId: r.taskId, storeId: r.storeId, periodKey: r.periodKey, doneAt: r.doneAt, late: r.late };
+  const out = { id: r.id, taskId: r.taskId, storeId: r.storeId, periodKey: r.periodKey, doneAt: r.doneAt, late: r.late };
+  if (Array.isArray(r.excuses) && r.excuses.length) {
+    out.excuses = r.excuses.map((e) => ({ status: e && e.status }));
+  }
+  return out;
 }
 
 module.exports = { canSeeTask, redactTask, stripRecord, REDACT_KEEP, LOOK_TIERS, identityOf, lookOk };

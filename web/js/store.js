@@ -327,7 +327,9 @@ async function ensureStatsRecords(days) {
       id: 'c' + row[0] + '_' + row[1] + '_' + row[2],
       storeId: r.s[row[0]], taskId: r.t[row[1]],
       periodKey: row[2], late: !!row[3], doneAt: row[4] || null,
-      verdicts: Array.isArray(row[5]) ? row[5] : []
+      verdicts: Array.isArray(row[5]) ? row[5] : [],
+      /* 统计接口只回最新审批状态，不回理由原文；计分/状态只需要 status。 */
+      excuses: row[6] ? [{ status: row[6] }] : []
     })));
   } catch (e) { delete _statsRecLoaded[k]; }
 }
@@ -346,8 +348,8 @@ const ST_LABEL = {
 function occStatus(due, task, rec, now) {
   if (rec) {
     if (openVerdict(rec)) return 'rejected';
-    const late = rec.late || new Date(rec.doneAt).getTime() > new Date(due).getTime() + 60000;
-    return late ? 'late' : 'done';
+    /* 发布人批准的延期视同按时；待审批、驳回仍显示逾期。 */
+    return isEffectivelyLate(rec, due) ? 'late' : 'done';
   }
   const n = (now ? new Date(now) : new Date()).getTime();
   const d = new Date(due).getTime();
@@ -479,7 +481,8 @@ function storeJoinYmd(storeId) {
 function storeCompletion(storeId, days, now) {
   const nowD = now ? new Date(now) : new Date();
   const from = addDays(startOfDay(nowD), -(days - 1));
-  const acc = () => ({ expected: 0, done: 0, ontime: 0, late: 0, missed: 0, rejected: 0 });
+  /* excused：实际晚交但发布人已批准，考核上已计入 ontime；单独留数便于核对，不重复计分。 */
+  const acc = () => ({ expected: 0, done: 0, ontime: 0, late: 0, missed: 0, rejected: 0, excused: 0 });
   const total = acc();
   const byCycle = { daily: acc(), weekly: acc(), monthly: acc(), once: acc() };
   const trend = [];
@@ -530,7 +533,12 @@ function storeCompletion(storeId, days, now) {
            （不合格不额外扣分，靠完成率体现；警告的扣分单独算） */
         if (rec && !openVerdict(rec)) {
           a.done++;
-          if (rec.late || new Date(rec.doneAt).getTime() > due.getTime() + 60000) a.late++; else a.ontime++;
+          if (isEffectivelyLate(rec, due)) a.late++;
+          else {
+            a.ontime++;
+            /* 按时口径里含「延期获批」；真实按时与视同按时分开留痕。 */
+            if (isActuallyLate(rec, due)) a.excused = (a.excused || 0) + 1;
+          }
         } else if (rec) a.rejected++;
         else a.missed++;
       });
@@ -554,6 +562,7 @@ function storeCompletion(storeId, days, now) {
   function fin(a) {
     return {
       expected: a.expected, done: a.done, ontime: a.ontime, late: a.late, missed: a.missed, rejected: a.rejected,
+      excused: a.excused || 0,
       rate: pct(a.done, a.expected), ontimeRate: pct(a.ontime, a.expected)
     };
   }
@@ -684,8 +693,9 @@ function companyOverview(days, now) {
   });
   const sum = rows.reduce((a, r) => {
     a.expected += r.expected; a.done += r.done; a.ontime += r.ontime; a.late += r.late; a.missed += r.missed;
+    a.excused += r.excused || 0;
     return a;
-  }, { expected: 0, done: 0, ontime: 0, late: 0, missed: 0 });
+  }, { expected: 0, done: 0, ontime: 0, late: 0, missed: 0, excused: 0 });
   sum.rate = pct(sum.done, sum.expected);
   sum.ontimeRate = pct(sum.ontime, sum.expected);
   return { rows: rows, total: sum };
@@ -848,6 +858,7 @@ async function submitDone(taskId, storeId, key, payload) {
        旧缓存页面（v1.2.0 之前）正是这种 —— 服务端会保留库里已有的视频，
        否则门店改一次提交就把已传的视频抹掉了。 */
     if (Array.isArray(payload.videos)) body.videos = payload.videos;
+    if (Object.prototype.hasOwnProperty.call(payload, 'excuseReason')) body.excuseReason = payload.excuseReason;
     const r = await Api.submitRecord(body);
     if (!Array.isArray(state.records)) state.records = [];
     const i = state.records.findIndex(x => x.taskId === taskId && x.storeId === storeId && x.periodKey === key);
@@ -859,13 +870,33 @@ async function submitDone(taskId, storeId, key, payload) {
   const due = occDue(t, periodDate(t, new Date()));
   const nowIso = new Date().toISOString();
   const isLate = new Date(nowIso).getTime() > due.getTime() + 60000;
+  const excuseText = String(payload.excuseReason == null ? '' : payload.excuseReason).trim();
+  const storedPayload = Object.assign({}, payload);
+  delete storedPayload.excuseReason;
+  const newLocalExcuse = () => ({
+    id: 'E' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    reason: excuseText, status: 'pending', submittedAt: nowIso,
+    submittedBy: (me && (me.personId || me.id)) || '', submittedByName: (me && me.name) || '',
+    decidedAt: null, decidedBy: '', decidedByName: ''
+  });
   if (rec) {
-    Object.assign(rec, payload, { doneAt: nowIso, late: isLate, editedAt: nowIso });
+    const firstSubmittedAt = rec.firstSubmittedAt || rec.doneAt || nowIso;
+    Object.assign(rec, storedPayload, { doneAt: nowIso, late: isLate, editedAt: nowIso, firstSubmittedAt: firstSubmittedAt });
+    /* 与 /api/record/submit 同口径：新提交版本取代旧审批结论。 */
+    const cur = excuseLatest(rec);
+    if (cur && (cur.status === 'pending' || cur.status === 'approved' || cur.status === 'rejected')) {
+      cur.supersededFrom = cur.status; cur.status = 'superseded'; cur.supersededAt = nowIso;
+    }
+    if (isLate && excuseText) {
+      if (!Array.isArray(rec.excuses)) rec.excuses = [];
+      rec.excuses.push(newLocalExcuse());
+    }
   } else {
     rec = Object.assign({
       id: uid('R'), taskId, storeId, periodKey: key, due: due.toISOString(),
-      doneAt: nowIso, late: isLate, by: (me && me.type === 'store') ? me.mgr : (me ? me.name : '')
-    }, payload);
+      doneAt: nowIso, firstSubmittedAt: nowIso, late: isLate, by: (me && me.type === 'store') ? me.mgr : (me ? me.name : '')
+    }, storedPayload);
+    if (isLate && excuseText) rec.excuses = [newLocalExcuse()];
     state.records.push(rec);
   }
   saveState();
@@ -1272,4 +1303,3 @@ function personAssessScore(x, cfg, window) {
   const total = Math.round(Math.max(0, 100 - deduct) * 10) / 10;
   return { reopenN, deduct, total, pass: total >= (Number(cfg.passLine) || 0) };
 }
-

@@ -8,7 +8,8 @@ const STATUS_META = {
   overdue: { cls: 'st-overdue', label: '已逾期', tag: 'tag-red', cd: 'cd-over' },
   rejected: { cls: 'st-overdue', label: '待重做', tag: 'tag-red', cd: 'cd-over' },
   done: { cls: 'st-done', label: '已完成', tag: 'tag-green', cd: 'cd-done' },
-  late: { cls: 'st-done', label: '逾期完成', tag: 'tag-yellow', cd: 'cd-done' },
+  /* 逾期完成不是「按时完成」：用警示色，待审批/驳回时更不能显示成绿色已完成。 */
+  late: { cls: 'st-due', label: '逾期完成', tag: 'tag-yellow', cd: 'cd-due' },
   na: { cls: '', label: '不适用', tag: 'tag-gray', cd: 'cd-normal' }
 };
 const PRIORITY_TIP = { 1: '低', 2: '较低', 3: '一般', 4: '重要', 5: '非常重要' };
@@ -22,9 +23,9 @@ function redoExpired(v) {
 function renderTaskCard(item, opts) {
   opts = opts || {};
   const t = item.task;
-  const m = item.later
+  const m = Object.assign({}, item.later
     ? { cls: '', label: (String(t.showFrom || '') + ' 开始'), tag: 'tag-gray', cd: 'cd-normal' }
-    : (item.notStarted ? { cls: '', label: '待生效', tag: 'tag-gray', cd: 'cd-normal' } : (STATUS_META[item.status] || STATUS_META.normal));
+    : (item.notStarted ? { cls: '', label: '待生效', tag: 'tag-gray', cd: 'cd-normal' } : (STATUS_META[item.status] || STATUS_META.normal)));
   /* 判定后：需要重做的统一显示「待重做」；已定案（不要求重做，含每日任务）显示「未完成」 */
   const _v0 = item.rec ? openVerdict(item.rec) : null;
   if (_v0) {
@@ -32,6 +33,8 @@ function renderTaskCard(item, opts) {
     m.tag = _v0.needRedo ? 'tag-red' : 'tag-gray';
     m.cls = 'st-overdue';
   }
+  /* 待审批仍按逾期：标题上给明确状态，避免「逾期完成」被误读成已经没事。 */
+  if (!_v0 && item.rec && isExcusePending(item.rec)) { m.label = '逾期待审批'; m.tag = 'tag-yellow'; }
   /* 整卡可点进详情（2026-11-06）：取消底部「详情」按钮 */
   const card = h('div', {
     class: 'task-card ' + m.cls, dataset: { taskId: t.id || '' },
@@ -72,10 +75,10 @@ function renderTaskCard(item, opts) {
   /* 完成反馈 */
   if (item.rec) {
     const r = item.rec;
-    const box = h('div', { class: 'done-box' }, [
+    const box = h('div', { class: 'done-box' + (isEffectivelyLate(r, item.due) ? ' is-late' : '') }, [
       h('div', { class: 'db-t' }, [
         h('span', {}, '✓ 门店已提交（' + (r.by || '') + '）'),
-        h('span', { style: { fontWeight: '400' } }, ymdhm(r.doneAt) + (r.late ? ' · 逾期提交' : ' · 按时提交'))
+        h('span', { style: { fontWeight: '400' } }, ymdhm(r.doneAt) + ' · ' + timelinessLabel(r, item.due))
       ]),
       r.text ? h('div', { class: 'db-c', text: r.text }) : null
     ]);
@@ -161,6 +164,31 @@ function openDoneModal(item, onDone) {
   const up = imgUploader(images, null, 30, videos);
   const le = linkEditor(links, null);
   const requireImg = (t.priority >= 4);
+  /* 逾期才出现「延期原因」：填了 → 交任务发布人审批；不填 → 普通逾期提交。
+     编辑旧记录时，若上一版已有申请则把理由带回来；再次保存＝新的提交版本，旧结论不沿用。 */
+  const prevExcuse = editing ? excuseLatest(editing) : null;
+  const willBeLate = item.status === 'overdue'
+    || (editing ? isActuallyLate(editing, item.due) : false)
+    || Date.now() > new Date(item.due).getTime() + 60000;
+  let excuse = null;
+  let excuseGroup = null;
+  if (willBeLate) {
+    excuse = textareaNode({
+      rows: '3', maxlength: '500',
+      placeholder: '选填。例如：总部资料晚到、系统故障、突发情况等，请说明造成本次推迟的具体原因。'
+    });
+    if (prevExcuse && prevExcuse.reason) excuse.value = prevExcuse.reason;
+    const excuseHint = !prevExcuse
+      ? '填了会交任务发布人审批：通过按正常提交计；驳回或待审批期间仍按逾期计。不填则直接按逾期提交。'
+      : prevExcuse.status === 'pending'
+        ? '当前正在等待发布人审批，期间仍按逾期计。修改并保存后会重新提交审批。'
+        : prevExcuse.status === 'approved'
+          ? '发布人已批准上一版提交，已视同按时；再次修改并保存会撤销该批准，需发布人重新审批。'
+          : prevExcuse.status === 'rejected'
+            ? '上一次申请已被发布人驳回；保留或修改原因并保存会重新提交审批，清空原因则按普通逾期提交。'
+            : '本次保存后会重新提交发布人审批；待审批期间仍按逾期计。';
+    excuseGroup = fgroup('延期原因（选填）', excuse, excuseHint);
+  }
 
   const inst = openModal({
     title: editing ? '修改提交内容' : '提交任务完成情况',
@@ -176,6 +204,7 @@ function openDoneModal(item, onDone) {
         h('div', { class: 'db-c' }, t.content || '（无详细说明）')
       ]),
       fgroup('完成说明', text, null, true),
+      excuseGroup,
       fgroup('图片 / 视频凭证', up, requireImg ? '该任务重要程度 ' + t.priority + ' 星，建议上传现场照片或视频' : null),
       fgroup('相关链接（可选）', le, '可填写报表、工单、在线文档等链接'),
       editing ? h('div', { class: 'fhint', style: { margin: '6px 0 0' }, text: '本次是对 ' + ymdhm(editing.doneAt) + ' 那次提交的修改，原有说明、图片和视频已带出，删掉的内容不会保留' }) : null
@@ -190,10 +219,25 @@ function openDoneModal(item, onDone) {
             toast('还有图片/视频未上传完成或失败，请处理后再提交', 'err');
             return;
           }
+          const excuseText = excuse ? String(excuse.value || '').trim() : '';
+          if (excuse && excuseText.length > 500) {
+            toast('延期原因最多 500 字（当前 ' + excuseText.length + ' 字）', 'err');
+            excuse.focus();
+            return;
+          }
           try {
-            await submitDone(t.id, me.id, item.key, { text: txt, images: images.slice(), links: links.filter(l => l.url), videos: videos.slice() });
+            const payload = { text: txt, images: images.slice(), links: links.filter(l => l.url), videos: videos.slice() };
+            /* 不在逾期表单里就不带这个字段；逾期表单里显式发送（空串 = 不申请/撤回旧批准）。 */
+            if (excuse) payload.excuseReason = excuseText;
+            const savedRec = await submitDone(t.id, me.id, item.key, payload);
             inst.close();
-            toast(editing ? '已保存修改' : ('提交成功' + (item.status === 'overdue' ? '（本次为逾期补交）' : '')), 'ok');
+            if (savedRec && isExcusePending(savedRec)) {
+              toast((editing ? '已保存并重新提交审批' : '提交成功，等待发布人审批') + '（待审批期间仍按逾期计）', 'ok');
+            } else if (savedRec && isEffectivelyLate(savedRec, item.due)) {
+              toast((editing ? '已保存修改' : '提交成功') + '（本次按逾期提交计）', 'ok');
+            } else {
+              toast(editing ? '已保存修改' : ('提交成功' + (item.status === 'overdue' ? '（本次为逾期补交）' : '')), 'ok');
+            }
             onDone && onDone();
           } catch (e) {
             /* 提交失败绝不关弹窗：内容要留在页面上，让人能重试 */
@@ -421,7 +465,8 @@ function openStoreTaskDetail(t, item, opt) {
   const curKey = item && item.key ? item.key : occKey(t, _curPd);
   const curRec = getRecord(t.id, sid, curKey);
   const curStatus = occStatus(curDue, t, curRec, new Date());
-  const curMeta = STATUS_META[curStatus] || STATUS_META.normal;
+  const curMeta = Object.assign({}, STATUS_META[curStatus] || STATUS_META.normal);
+  if (curRec && isExcusePending(curRec)) { curMeta.label = '逾期待审批'; curMeta.tag = 'tag-yellow'; }
 
   const histBox = h('div', { class: 'rec-hist' });
   let histDays = 30;
@@ -453,15 +498,17 @@ function openStoreTaskDetail(t, item, opt) {
         }, [h('span', { class: 'vid-play', html: VID_PLAY_SVG }), h('span', { class: 'vid-dur', text: fmtSec(v.duration) })]));
       });
 
+      const tState = r.rec ? timelinessState(r.rec, r.due) : '';
+      const showLate = tState === 'pending' || tState === 'rejected' || tState === 'late';
       const row = h('div', { class: 'rec-row' }, [
         h('div', { class: 'rec-l' }, [
           h('div', { class: 'rec-d', text: ymd(r.due) }),
           h('div', { class: 'rec-c', text: CYCLE_LABEL[t.cycle] })
         ]),
         h('div', { class: 'rec-m' }, [
-          h('span', { class: 'rec-s ' + (r.rec ? (openVerdict(r.rec) ? 'is-miss' : (r.rec.late ? 'is-late' : 'is-ok')) : (r.missed ? 'is-miss' : 'is-wait')),
+          h('span', { class: 'rec-s ' + (r.rec ? (openVerdict(r.rec) ? 'is-miss' : (showLate ? 'is-late' : 'is-ok')) : (r.missed ? 'is-miss' : 'is-wait')),
             text: r.rec
-              ? (openVerdict(r.rec) ? (openVerdict(r.rec).kind === 'warn' ? '已警告' : '已判不合格') : (r.rec.late ? '逾期提交' : '按时提交'))
+              ? (openVerdict(r.rec) ? (openVerdict(r.rec).kind === 'warn' ? '已警告' : '已判不合格') : timelinessShort(r.rec, r.due))
               : (r.missed ? '未提交' : '待提交') }),
           h('span', { class: 'rec-x', text: r.rec ? (String(r.rec.text || '').split('\n')[0] || '—') : '—' }),
           thumbs
@@ -480,6 +527,8 @@ function openStoreTaskDetail(t, item, opt) {
         row.onclick = (ev) => { if (ev.target.closest('a,img')) return; more.style.display = more.style.display === 'none' ? '' : 'none'; };
         item2.appendChild(row);
         item2.appendChild(more);
+        const en = excuseSummaryNode(r.rec);
+        if (en) item2.appendChild(en);
         if (!self) {
           const vb = verdictBar(t, sid, r.rec);
           if (vb) item2.appendChild(vb);
@@ -516,7 +565,7 @@ function openStoreTaskDetail(t, item, opt) {
         ];
       })())),
       h('dt', {}, self ? '我提交了没' : '门店提交了没'), h('dd', {}, curRec
-        ? h('span', { class: 'rec-state ok', text: '已提交 · ' + ymdhm(curRec.doneAt) + (curRec.late ? ' · 逾期提交' : ' · 按时提交') })
+        ? h('span', { class: 'rec-state ' + (isEffectivelyLate(curRec, curDue) ? 'miss' : 'ok'), text: '已提交 · ' + ymdhm(curRec.doneAt) + ' · ' + timelinessLabel(curRec, curDue) })
         : h('span', { class: 'rec-state miss', text: curStatus === 'overdue' ? '还没提交（已逾期）' : '还没提交' })),
       h('dt', {}, '提醒规则'), h('dd', {}, desclineText(t))
     ]),
@@ -1579,7 +1628,8 @@ function pageStoreStats() {
     body.appendChild(h('div', { class: 'fhint', style: { margin: '-4px 0 4px' },
       text: noScore ? '本期没有应完成任务，不评分'
         : '得分 = 四周期加权分 ' + asc.weighted.toFixed(1) + ' - 警告扣分 ' + asc.warningDeduct.toFixed(1)
-          + ' · 规则由管理公司在「考核设置」中配置' }));
+          + ' · 规则由管理公司在「考核设置」中配置'
+          + (c.excused ? ' · 含延期获批 ' + c.excused + ' 次，已视同按时' : '') }));
 
     const grid = h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' } });
     grid.appendChild(h('div', { class: 'card' }, [
@@ -1594,7 +1644,7 @@ function pageStoreStats() {
     grid.appendChild(h('div', { class: 'card' }, [
       h('div', { class: 'card-head' }, [h('div', {}, [h('h3', {}, '任务结果构成')])]),
       h('div', { class: 'card-body' }, donutChart([
-        { label: '按时完成', value: c.ontime, color: 'var(--ok)' },
+        { label: '按时完成' + (c.excused ? '（含延期获批）' : ''), value: c.ontime, color: 'var(--ok)' },
         { label: '逾期完成', value: c.late, color: 'var(--warn)' },
         { label: '未完成/逾期未交', value: c.missed, color: 'var(--danger)' }
       ], { centerLabel: '任务实例' }))
@@ -1675,7 +1725,8 @@ function pageMore() {
     items = isStore()
       ? [['mystats', '我的数据', '任务完成率、按时率、考核得分'],
          ['workbench', '工作台', '常用工具集中在这里']]
-      : [['hq-contacts', '通讯录', '各部门对接人与电话'],
+      : [['hq-excuses', '逾期审批', '审批我发布任务的延期理由'],
+         ['hq-contacts', '通讯录', '各部门对接人与电话'],
          ['hq-stats', '数据统计与考核', '全区完成率、门店排名与考核规则'],
          ['admin', '管理员后台', '门店与分区 · 账号（手机端只读）'],
          ['workbench', '工作台', '常用工具集中在这里']];
@@ -1693,12 +1744,6 @@ function pageMore() {
   wrap.appendChild(list);
   wrap.appendChild(h('p', { class: 'fhint', style: { margin: '12px 2px 0' } },
     (isStore() || isStaffUser()) ? '工作台、我的数据放在这里；任务与通讯录在底部导航'
-                                 : '通讯录、数据统计与考核、管理员后台、工作台放在这里；常用三页在底部导航'));
+                                 : '审批、通讯录、数据统计与考核、管理员后台、工作台放在这里；常用三页在底部导航'));
   return wrap;
 }
-
-
-
-
-
-

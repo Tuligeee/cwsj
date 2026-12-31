@@ -16,6 +16,7 @@ const db = S.db;
 const ding = require('./ding.js');
 const hqRoster = require('./hq_roster.js');
 const periods = require('./periods.js');
+const timeliness = require('./timeliness.js');
 
 /* 2026-11-11 换域名：优先读环境变量 CWSJ_LINK（systemd 里配），默认走新域名 */
 const LINK_BASE = (process.env.CWSJ_LINK || 'https://mancado.cn/cwsj/').replace(/\/?$/, '/');
@@ -23,6 +24,8 @@ const QUIET_FROM = 22;   // 22:00
 const QUIET_TO = 8;      // 08:00
 const MAX_PER_DAY = Number(process.env.NOTIFY_MAX_PER_DAY || 10);
 const BRAND_PREFIX = '【纯玩世界 · 门店任务管理】';
+/* 事务性回执不占每日催办额度：已提交汇总、待审批提醒、审批结果。 */
+const UNTHROTTLED = ['A5', 'A9', 'A10', 'A11'];
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS notify_log (
@@ -214,7 +217,7 @@ function inQuietHours(now) {
 function sentToday(personId) {
   const d0 = new Date(); d0.setHours(0, 0, 0, 0);
   const r = db.prepare(
-    "SELECT COUNT(*) c FROM notify_log WHERE person_id = ? AND status = 'sent' AND scenario <> 'A5' AND created_at >= ?"
+    "SELECT COUNT(*) c FROM notify_log WHERE person_id = ? AND status = 'sent' AND scenario NOT IN ('A5','A9','A10','A11') AND created_at >= ?"
   ).get(personId, d0.toISOString());
   return r.c;
 }
@@ -223,6 +226,7 @@ function sentToday(personId) {
 const SCEN_CN = {
   A1: '新任务', A2: '任务临期', A3: '任务已逾期', A4: '任务催办', A5: '门店已提交',
   A6: '任务判定不合格', A7: '任务被警告', A8: '门店已重做提交',
+  A9: '逾期理由待审批', A10: '延期申请已通过', A11: '延期申请被驳回',
   B1: '新需求待评估', B2: '需求待派发', B3: '需求被驳回', B4: '派给你的需求',
   B5: '需求待你确认', B6: '门店已确认', B7: '需求被退回', B8: '需求临近完成日',
   C1: '需求超期未处理', C2: '需求待评估超时', C3: '需求待确认超时',
@@ -434,7 +438,9 @@ function build(now, opts) {
         }
       } else {
         /* ---- 已提交：A5 / A6 不合格 / A7 警告 / A8 重做已交 ---- */
-        if (rec.doneAt && task.creatorId && (now - new Date(rec.doneAt)) < 24 * 3600000) {
+        const latestExcuse = timeliness.currentExcuse(rec);
+        const handledByExcuse = !!(latestExcuse && ['pending', 'approved', 'rejected'].indexOf(latestExcuse.status) >= 0);
+        if (rec.doneAt && task.creatorId && !handledByExcuse && (now - new Date(rec.doneAt)) < 24 * 3600000) {
           /* A5 门店已提交 → 通知任务创建人 */
           const creator = hqRoster.findStaffUser(task.creatorId);
           const cd = creator ? hqDing(creator) : dingOf(task.creatorId);
@@ -507,6 +513,68 @@ function build(now, opts) {
       }
     });
     });
+  });
+
+  /* ---- A9–A11：逾期理由审批闭环 ------------------------------------------
+     A9  门店填了理由 → 只提醒任务发布人（不是管委会，也不是其他总部）
+     A10 发布人通过     → 回执给门店：按正常提交计
+     A11 发布人驳回     → 回执给门店：仍按逾期提交计
+     审批候选项按申请 id 去重，与汇总用的 A5 分开；理由原文不进钉钉正文。 */
+  const tasksById = new Map((state.tasks || []).map((t) => [t.id, t]));
+  (state.records || []).forEach((rec) => {
+    const ex = timeliness.currentExcuse(rec);
+    if (!ex || !rec.taskId || !rec.storeId) return;
+    const task = tasksById.get(rec.taskId);
+    if (!task) return;
+    const store = (state.stores || []).find((s) => s.id === rec.storeId);
+    const storeName = store ? store.name : rec.byStore || rec.storeId;
+    const baseKey = task.id + '|' + rec.storeId + '|' + (rec.periodKey || '') + '|' + ex.id;
+    if (ex.status === 'pending' && task.creatorId) {
+      const creator = hqRoster.findStaffUser(task.creatorId);
+      const cd = (creator ? hqDing(creator) : dingOf(task.creatorId)) || '';
+      const dueD = rec.due ? new Date(rec.due) : null;
+      const submitD = ex.submittedAt ? new Date(ex.submittedAt) : new Date(rec.doneAt);
+      push({
+        key: 'A9|' + baseKey,
+        scenario: 'A9', entityId: task.id,
+        to: { id: task.creatorId, name: (creator && creator.name) || task.creatorName || '发布人', ding: cd },
+        title: '有逾期提交的理由待你审批',
+        hash: '#excuses=' + encodeURIComponent(ex.id),
+        body: ['**有逾期提交的理由待你审批**', '',
+          '- 任务：' + task.title,
+          '- 门店：' + storeName,
+          '- 截止时间：' + (dueD && !isNaN(dueD.getTime()) ? fmt(dueD) : '—'),
+          '- 提交时间：' + fmt(submitD),
+          '- 当前状态：待审批（仍按逾期计）',
+          '- 审批结果：通过＝按正常提交；驳回＝逾期提交', '',
+          '[查看理由并审批](' + LINK_BASE + '#excuses=' + encodeURIComponent(ex.id) + ')'].join('\n'),
+      });
+      return;
+    }
+    if ((ex.status === 'approved' || ex.status === 'rejected') && ex.decidedAt
+      && (now - new Date(ex.decidedAt)) < 24 * 3600000) {
+      let recipient = storeRecipient(task, rec.storeId);
+      if (!recipient && rec.byPersonId) {
+        const person = hqRoster.findStaffUser(rec.byPersonId);
+        if (person && person.enabled) recipient = { id: person.id, name: person.name, ding: hqDing(person) || '' };
+      }
+      if (!recipient) return;
+      const ok = ex.status === 'approved';
+      push({
+        key: (ok ? 'A10|' : 'A11|') + baseKey,
+        scenario: ok ? 'A10' : 'A11', entityId: task.id,
+        to: recipient,
+        title: ok ? '延期申请已通过' : '延期申请被驳回',
+        body: [ok ? '**延期申请已通过**' : '**延期申请被驳回**', '',
+          '- 任务：' + task.title,
+          '- 门店：' + storeName,
+          '- 审批人：' + (ex.decidedByName || task.creatorName || '发布人'),
+          '- 审批时间：' + fmt(new Date(ex.decidedAt)),
+          ok ? '- 处理结果：本次按正常提交计，不计逾期'
+             : '- 处理结果：本次按逾期提交计，仍算完成但计入逾期',
+          '', '[查看任务](' + taskLink(task.id) + ')'].join('\n'),
+      });
+    }
   });
 
   /* ---- B / C 组：提需 ---- */
@@ -748,8 +816,8 @@ function scan(opts) {
       let status = dry ? 'dry' : 'pending';
       let reason = dry ? '预演模式，未发送' : '';
       if (quiet) { status = dry ? 'dry' : 'deferred'; reason = '免打扰时段（22:00–08:00）'; }
-      /* A5 已按任务/发布人/日汇总，不再占用催办额度；其他场景超限时顺延而不是永久丢弃。 */
-      else if (!dry && n.scenario !== 'A5' && sentToday(n.to.id) >= c.maxPerDay) {
+      /* A5 汇总与 A9–A11 审批回执属事务提醒，不占催办额度；其他场景超限时顺延而不是永久丢弃。 */
+      else if (!dry && UNTHROTTLED.indexOf(n.scenario) < 0 && sentToday(n.to.id) >= c.maxPerDay) {
         status = 'deferred'; reason = '超出每日上限 ' + c.maxPerDay + ' 条（顺延）';
       }
       const info = ins.run(n.key, n.to.id, n.scenario, n.entityId, n.title, n.body,
@@ -801,8 +869,8 @@ async function flush() {
   });
   const rows = claim();
   for (const r of rows) {
-    /* 发送前再校验一次每日上限（并发/入队后情况会变）；A5 汇总不占催办额度。 */
-    if (r.scenario !== 'A5' && sentToday(r.person_id) >= c.maxPerDay) {
+    /* 发送前再校验一次每日上限（并发/入队后情况会变）；A5 汇总与审批回执不占催办额度。 */
+    if (UNTHROTTLED.indexOf(r.scenario) < 0 && sentToday(r.person_id) >= c.maxPerDay) {
       db.prepare("UPDATE notify_log SET status='deferred', reason=? WHERE event_key=? AND person_id=?")
         .run('超出每日上限 ' + c.maxPerDay + ' 条（顺延）', r.event_key, r.person_id);
       delayed++;

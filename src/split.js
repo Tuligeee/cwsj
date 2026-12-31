@@ -7,6 +7,7 @@
 const path = require('path');
 const S = require(path.join(__dirname, 'db.js'));
 const db = S.db;
+const timeliness = require('./timeliness');
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -127,7 +128,9 @@ function syncToTables(state, opts) {
       desired.set(id, {
         id, task_id: r.taskId, store_id: r.storeId,
         occ_key: r.periodKey || r.key || null,
-        status: r.status || (r.late ? 'late' : 'done'),
+        /* 镜像给报表/查询的状态用考核口径：只有当前申请已批准的延期才按正常完成；
+           payload_json 保留原始 late 与完整审批轨迹。 */
+        status: timeliness.isEffectiveLate(r) ? 'late' : 'done',
         submitted_at: r.doneAt || r.submittedAt || r.at || null,
         updated_at: r.updatedAt || now,
         payload_json: JSON.stringify(r),

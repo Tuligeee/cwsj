@@ -26,6 +26,7 @@ const loginGuard = require('./login_guard');
 const passwordVerify = require('./password_verify');
 const hqRoster = require('./hq_roster');
 const periods = require('./periods');
+const timeliness = require('./timeliness');
 
 /* 账号体系升级（2026-11-30）：users 加 staff 类型、建 dept 表、ding_people 补列。
    幂等，跑第二遍不改任何东西。放在这里＝进程启动即完成，不需要手工迁移脚本。 */
@@ -180,6 +181,25 @@ function trimDemands(actor, all) {
 /* 隐私任务的可见性判定与脱敏：规则与实现都在 src/privacy.js（纯函数，有单测） */
 const { canSeeTask, redactTask, stripRecord } = require('./privacy');
 
+/** 延期理由的查看范围：申请门店、任务发布人、管理员。其他人只拿审批状态，够算考核即可。 */
+function canReadExcuseReason(actor, task, recStoreId) {
+  if (!actor) return false;
+  if (actor.isAdmin) return true;
+  if (task && task.creatorId && task.creatorId === actor.id) return true;
+  if (actor.type === 'store' && actor.id === recStoreId) return true;
+  if (actor.type === 'staff' && !actor.isHq) {
+    const mine = Array.isArray(actor.storeIds) ? actor.storeIds : [];
+    return mine.indexOf(recStoreId) >= 0 || actor.storeId === recStoreId;
+  }
+  return false;
+}
+
+/** 公开任务里，无权看理由的人仍可以看完成内容；只把 excuses 压成审批状态。 */
+function maskExcuseReasons(rec) {
+  if (!rec || !Array.isArray(rec.excuses) || !rec.excuses.length) return rec;
+  return Object.assign({}, rec, { excuses: rec.excuses.map((e) => ({ status: e && e.status })) });
+}
+
 /* 哪些人能编辑任务：发布人 / 管理员 / 管委会；隐私任务只允许发布人和管理员。
    必须和 tasks_api.js 的 ownerOrAdmin 保持同一口径，否则整份 PUT 会绕过单条接口的权限。 */
 function canEditTaskState(actor, t) {
@@ -291,10 +311,13 @@ app.get('/api/bootstrap', requireAuth, (req, res) => {
     privIds.add(t.id);
     return redactTask(t);
   });
+  const taskById = new Map((base.tasks || []).map((t) => [t.id, t]));
   const records = (base.records || []).map((r) => {
     if (privIds.has(r.taskId)) return stripRecord(r);
     if (req.actor.isStore && r.storeId !== req.actor.id) return stripRecord(r);
-    return r;
+    if (canReadExcuseReason(req.actor, taskById.get(r.taskId), r.storeId)) return r;
+    /* 理由可能含门店内部情况：公开任务的其他总部人员只拿状态，不拿原文。 */
+    return maskExcuseReasons(r);
   });
   const state = clientState(Object.assign({}, base, { demands: visible, tasks: tasks, records: records }));
   res.json({ ok: true, version: st.version, updatedAt: st.updatedAt, state: state, me: req.actor });
@@ -1031,7 +1054,8 @@ app.get('/api/records', requireAuth, (req, res) => {
   const mine = _actorStores(req.actor);
   const want = mine || (req.query.storeId ? [String(req.query.storeId)] : null);
   const records = (base.records || []).filter(
-    (r) => r.taskId === taskId && (!want || want.indexOf(r.storeId) >= 0));
+    (r) => r.taskId === taskId && (!want || want.indexOf(r.storeId) >= 0)
+  ).map((r) => (canReadExcuseReason(req.actor, task, r.storeId) ? r : maskExcuseReasons(r)));
   res.json({ ok: true, records: records });
 });
 
@@ -1063,7 +1087,11 @@ app.get('/api/stats/records', requireAuth, (req, res) => {
     if (!task || !canSeeTask(storeSide ? seenAsStore : req.actor, task)) return;
     if (sIdx[r.storeId] === undefined) { sIdx[r.storeId] = sList.length; sList.push(r.storeId); }
     if (tIdx[r.taskId] === undefined) { tIdx[r.taskId] = tList.length; tList.push(r.taskId); }
-    rows.push([sIdx[r.storeId], tIdx[r.taskId], r.periodKey || '', r.late ? 1 : 0, r.doneAt || '', Array.isArray(r.verdicts) ? r.verdicts : []]);
+    const ex = timeliness.currentExcuse(r);
+    /* 第 4 列仍是实际是否晚交（原始事实）；第 7 列只带最新审批状态，不带理由。
+       客户端据此派生「考核是否逾期」：approved 才视同按时。 */
+    rows.push([sIdx[r.storeId], tIdx[r.taskId], r.periodKey || '', r.late ? 1 : 0, r.doneAt || '',
+      Array.isArray(r.verdicts) ? r.verdicts : [], ex ? ex.status : '']);
   });
   res.json({ ok: true, days: days, from: fromKey, s: sList, t: tList, rows: rows });
 });
@@ -1566,7 +1594,7 @@ const _recId = () => 'R' + Date.now().toString(36) + Math.random().toString(36).
 app.post('/api/record/submit', requireAuth, (req, res) => {
   /* 2026-12-14：提交跟着「可见」走 —— 门店里看得见这条任务的人就能交（含被勾选的技术员/店员），
      提交记录留到人。身份不可见的任务连提交入口都没有，这里再兜一层。 */
-  const { taskId, periodKey, text, images, links, videos } = req.body || {};
+  const { taskId, periodKey, text, images, links, videos, excuseReason } = req.body || {};
   if (!taskId || !periodKey) return res.status(400).json({ ok: false, msg: '缺少任务或周期标识' });
   if (!String(text || '').trim()) return res.status(400).json({ ok: false, msg: '请填写完成说明' });
 
@@ -1613,6 +1641,13 @@ app.post('/api/record/submit', requireAuth, (req, res) => {
   }
   const nowIso = new Date().toISOString();
   const late = new Date(nowIso).getTime() > due.getTime() + 60000;
+  /* 延期原因只对本次「逾期提交」有效：按时提交忽略；逾期未填 = 普通逾期。
+     填了 = 追加一条待发布人审批的申请；待审/驳回期间仍按逾期。 */
+  const excuseText = timeliness.normalizeReason(excuseReason);
+  if (late) {
+    const excuseErr = timeliness.excuseReasonError(excuseText);
+    if (excuseErr) return res.status(400).json({ ok: false, msg: excuseErr });
+  }
 
   /* 2026-11-13：前端 30 张，服务端还写死 6 张 → 门店传 21 张只存 6 张（苏州一店反馈）。对齐到 30。
      2026-11-16：超限不再静默截断——截断会让门店以为交上了（旧版正是如此），改成直接拒绝并说清楚收到几张。 */
@@ -1691,7 +1726,15 @@ app.post('/api/record/submit', requireAuth, (req, res) => {
   let resolvedVerdict = null;
   if (idx >= 0) {
     rec = state.records[idx];
-    Object.assign(rec, payload, { doneAt: nowIso, late, editedAt: nowIso });
+    const firstSubmittedAt = rec.firstSubmittedAt || rec.doneAt || nowIso;
+    Object.assign(rec, payload, { doneAt: nowIso, late, editedAt: nowIso, firstSubmittedAt: firstSubmittedAt });
+    /* 修改提交 = 新的提交版本。旧版本上待审或已批准的延期结论不带过来；
+       历史申请保留，新填了原因就追加一条新的 pending。 */
+    timeliness.supersedeCurrent(rec, nowIso);
+    if (late && excuseText) {
+      if (!Array.isArray(rec.excuses)) rec.excuses = [];
+      rec.excuses.push(timeliness.makeExcuse(excuseText, req.actor, nowIso));
+    }
     /* 2026-11-14 判定整改：门店重交即视为已按判定整改，结掉未结的判定。
        判定条目保留在 rec.verdicts 里 —— 警告/不合格次数要永久计入考核，不能删。 */
     if (Array.isArray(rec.verdicts)) {
@@ -1706,12 +1749,13 @@ app.post('/api/record/submit', requireAuth, (req, res) => {
   } else {
     rec = Object.assign({
       id: _recId(), taskId, storeId, periodKey: key, due: due.toISOString(),
-      doneAt: nowIso, late, by: req.actor.mgr || req.actor.name || '',
+      doneAt: nowIso, firstSubmittedAt: nowIso, late, by: req.actor.mgr || req.actor.name || '',
       /* 2026-12-11 留痕到人：人员账号提交时记 personId + 姓名（门店名另存，老的 by 兼容不动） */
       byPersonId: req.actor.type === 'staff' ? req.actor.personId || req.actor.id : '',
       byName: req.actor.type === 'staff' ? req.actor.name : '',
       byStore: req.actor.type === 'staff' ? req.actor.storeName || '' : '',
     }, payload);
+    if (late && excuseText) rec.excuses = [timeliness.makeExcuse(excuseText, req.actor, nowIso)];
     state.records.push(rec);
   }
 
@@ -1725,7 +1769,7 @@ app.post('/api/record/submit', requireAuth, (req, res) => {
   }
   if (_beforeSync) { try { require('./changelog').commit(_beforeSync, state, req.actor.id); } catch (e) {} }
   try { require('./snapshots').snapshot(state, sr.version, req.actor.id, '记录提交'); } catch (e) {}
-  log(req.actor.id, 'record.submit', `${taskId}/${key}${late ? ' 逾期' : ''}${resolvedVerdict ? ' · 已整改' : ''}`);
+  log(req.actor.id, 'record.submit', `${taskId}/${key}${late ? ' 逾期' : ''}${timeliness.isPendingExcuse(rec) ? ' · 延期理由待审批' : ''}${resolvedVerdict ? ' · 已整改' : ''}`);
   res.json({ ok: true, record: rec, version: sr.version, resolvedVerdict: resolvedVerdict });
 });
 
@@ -1852,6 +1896,72 @@ app.post('/api/record/verdict', requireAuth, (req, res) => {
   res.json({ ok: true, verdict: v, version: sr.version });
 });
 
+/* ---------------- 逾期理由审批（只认这条任务的发布人） ----------------
+   通过 → 考核口径视同按时（按正常提交计，不再扣逾期分）；
+   驳回 → 仍按逾期提交。
+   服务端是唯一裁判：原始 rec.late 永不改写，门店、其他总部账号（含管委会/管理员）
+   都不能代替发布人点这个接口；管理员仅在后台做账号交接，不默认拥有审批权。 */
+app.post('/api/record/excuse', requireAuth, (req, res) => {
+  const a = req.actor || {};
+  const { taskId, storeId, periodKey, excuseId, decision } = req.body || {};
+  if (!taskId || !storeId || !periodKey || !excuseId) {
+    return res.status(400).json({ ok: false, msg: '缺少任务、门店、周期或申请标识' });
+  }
+  if (decision !== 'approve' && decision !== 'reject') {
+    return res.status(400).json({ ok: false, msg: '审批结果只能是 approve（通过）或 reject（驳回）' });
+  }
+  if (!a.isHq) return res.status(403).json({ ok: false, msg: '只有任务发布人可以审批这条延期理由' });
+  const st = getState();
+  if (!st) return res.status(500).json({ ok: false, msg: '数据未初始化' });
+  const state = st.state;
+  const task = (state.tasks || []).find((t) => t.id === taskId);
+  if (!task) return res.status(404).json({ ok: false, msg: '任务不存在' });
+  /* 只认 creatorId 本人；管理员、管委会、其他发布人的 HQ 账号一律 403。 */
+  if (task.creatorId !== a.id) {
+    return res.status(403).json({ ok: false, msg: '只有这条任务的发布人可以审批' });
+  }
+  const rec = (state.records || []).find(
+    (r) => r.taskId === taskId && r.storeId === storeId && r.periodKey === String(periodKey)
+  );
+  if (!rec) return res.status(404).json({ ok: false, msg: '没有找到这条提交记录' });
+  const cur = timeliness.currentExcuse(rec);
+  if (!cur) return res.status(400).json({ ok: false, msg: '这条提交没有延期申请' });
+  if (cur.status !== 'pending') {
+    return res.status(400).json({
+      ok: false, code: 'ALREADY_DECIDED',
+      msg: cur.status === 'approved' ? '这条延期申请已经审批通过，请勿重复操作'
+        : cur.status === 'rejected' ? '这条延期申请已经被驳回，请勿重复操作'
+        : '这条申请已被新的提交版本取代，请刷新后查看最新申请',
+    });
+  }
+  if (String(cur.id) !== String(excuseId)) {
+    return res.status(409).json({ ok: false, code: 'STALE_EXCUSE', msg: '门店刚刚更新了提交，请刷新后审批最新申请' });
+  }
+  if (!rec.late) return res.status(400).json({ ok: false, msg: '这条提交原本按时，不属于延期审批范围' });
+
+  const _beforeSync = (function () { try { return require('./changelog').capture(state); } catch (e) { return null; } })();
+  const nowIso = new Date().toISOString();
+  const approved = decision === 'approve';
+  cur.status = approved ? 'approved' : 'rejected';
+  cur.decidedAt = nowIso;
+  cur.decidedBy = a.personId || a.id || '';
+  cur.decidedByName = a.name || '';
+  rec.updatedAt = nowIso;
+
+  const sr = saveState(state, st.version, req.actor.id);
+  if (!sr.ok) {
+    if (sr.code === 'VERSION_CONFLICT') {
+      return res.status(409).json({ ok: false, code: 'VERSION_CONFLICT', version: sr.version, msg: '数据已被他人更新，请刷新后重试' });
+    }
+    return res.status(500).json({ ok: false, msg: sr.msg || '保存失败' });
+  }
+  if (_beforeSync) { try { require('./changelog').commit(_beforeSync, state, req.actor.id); } catch (e) {} }
+  try { require('./snapshots').snapshot(state, sr.version, req.actor.id, approved ? '逾期理由审批通过' : '逾期理由审批驳回'); } catch (e) {}
+  log(req.actor.id, approved ? 'record.excuse.approve' : 'record.excuse.reject',
+    `${taskId}/${storeId}/${periodKey}/${cur.id}${approved ? ' 通过' : ' 驳回'}`);
+  res.json({ ok: true, version: sr.version, record: rec, excuse: cur });
+});
+
 /* ---------------- 任务批量导入（独立模块，代码全在 import-module/ 里） ---------------- */
 require('../import-module')(app, { requireAuth, getState, saveState, log });
 
@@ -1972,7 +2082,3 @@ app.listen(PORT, process.env.HOST || '0.0.0.0', () => {
   console.log(`[cwsj] 种子导入    ${info.seeded ? `完成（门店 ${info.stores} / 总部 ${info.hq}）` : '已有数据，跳过'}`);
   startDingAutoSync();
 });
-
-
-
-

@@ -145,6 +145,41 @@
     return eq(r.total, 88);
   });
 
+  /* ---------------- 逾期理由与发布人审批（2026-12-31） ---------------- */
+  var DUE = '2026-12-31T02:00:00.000Z';
+  var REC_LATE_AT = '2026-12-31T02:05:00.000Z';
+  t('excuse', '没有申请：真正按时不逾期', function () {
+    var r = { late: false, doneAt: '2026-12-31T01:59:00.000Z' };
+    return { ok: !isEffectivelyLate(r, DUE) && timelinessState(r, DUE) === 'ontime', detail: timelinessLabel(r, DUE) };
+  });
+  t('excuse', '普通逾期：仍按逾期', function () {
+    var r = { late: true, doneAt: REC_LATE_AT };
+    return { ok: isEffectivelyLate(r, DUE) && timelinessState(r, DUE) === 'late', detail: timelinessLabel(r, DUE) };
+  });
+  t('excuse', '待审批：暂计逾期', function () {
+    var r = { late: true, doneAt: REC_LATE_AT, excuses: [{ status: 'pending' }] };
+    return { ok: isEffectivelyLate(r, DUE) && timelinessState(r, DUE) === 'pending', detail: timelinessLabel(r, DUE) };
+  });
+  t('excuse', '审批通过：视同按时，但真实晚交仍保留', function () {
+    var r = { late: true, doneAt: REC_LATE_AT, excuses: [{ status: 'approved' }] };
+    return { ok: isActuallyLate(r, DUE) && !isEffectivelyLate(r, DUE) && timelinessState(r, DUE) === 'excused', detail: timelinessLabel(r, DUE) };
+  });
+  t('excuse', '审批驳回：仍按逾期', function () {
+    var r = { late: true, doneAt: REC_LATE_AT, excuses: [{ status: 'rejected' }] };
+    return { ok: isEffectivelyLate(r, DUE) && timelinessState(r, DUE) === 'rejected', detail: timelinessLabel(r, DUE) };
+  });
+  t('excuse', '旧批准被 superseded：不沿用旧结论', function () {
+    var r = { late: true, doneAt: REC_LATE_AT, excuses: [{ status: 'approved' }, { status: 'superseded' }] };
+    return { ok: isEffectivelyLate(r, DUE) && !isExcuseApproved(r), detail: timelinessLabel(r, DUE) };
+  });
+  t('excuse', '归档后重新申请 pending：旧批准不生效、新申请待审', function () {
+    var r = { late: true, doneAt: REC_LATE_AT, excuses: [{ status: 'approved' }, { status: 'pending' }] };
+    return { ok: isEffectivelyLate(r, DUE) && isExcusePending(r), detail: timelinessLabel(r, DUE) };
+  });
+  t('excuse', '老记录无 excuses 字段：按原口径，不报错', function () {
+    return { ok: isEffectivelyLate({ late: true }, DUE) && !isExcusePending({}) && excuseLatest({}) === null, detail: '' };
+  });
+
   /* ---------------- resolveStartDate：新建才顺延，编辑不动 ----------------
      2026-11-25 社保处理事故回归：每月 20 日的任务在 25 号被编辑保存，
      生效日被推到次月 1 日 → 本月全部门店「不适用」、门店端掉进「待生效」。 */

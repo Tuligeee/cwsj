@@ -674,6 +674,8 @@ function pageHqTasks() {
 /** 管理视角任务卡 */
 function taskAdminCard(t, refresh) {
   const p = taskProgress(t);
+  /* 只提示任务发布人本人：这家有几笔逾期理由等他审批（待审批仍按逾期计）。 */
+  const pendingExcuseN = (me && t.creatorId === me.id) ? pendingExcusesForTask(t.id) : 0;
   const m = t.status === 'active' ? null : { label: '已停止', tag: 'tag-gray' };
   /* 状态只在异常时才上色：正常态中性，临期黄、逾期红、已停止灰 */
   const stCls = t.status !== 'active' ? ' st-stopped' : (p.overdue ? ' st-overdue' : p.dueSoon ? ' st-due' : '');
@@ -708,6 +710,7 @@ function taskAdminCard(t, refresh) {
       ])
     ]),
     h('div', { class: 'tc-right' }, [
+      pendingExcuseN ? tagNode('待审批 ' + pendingExcuseN + ' 条', 'tag-yellow') : null,
       p.overdue ? tagNode('逾期 ' + p.overdue + ' 家', 'tag-red') : null,
       p.dueSoon ? tagNode('临期 ' + p.dueSoon + ' 家', 'tag-yellow') : null,
       m ? tagNode(m.label, m.tag) : null
@@ -734,6 +737,7 @@ function taskAdminCard(t, refresh) {
     onclick: (ev) => {
       ev.stopPropagation();
       const items = [
+        pendingExcuseN ? ['待我审批（' + pendingExcuseN + '）', () => go('hq-excuses')] : null,
         ['进度明细', () => openDetail()],
         ['督办看板', () => openTaskBoardFor(t)],
         canManageTask(t) ? ['编辑', () => openTaskForm(t, refresh)] : null,
@@ -1572,8 +1576,9 @@ function openCellDetail(t, storeId, cell) {
       h('dt', {}, '发布部门'), h('dd', {}, t.dept + ' · ' + t.creatorName)
     ]),
     rec ? h('div', { class: 'mt14' }, [
-      h('div', { class: 'fhint', style: { margin: '0 0 6px' }, text: '门店提交内容（' + (rec.by || '') + ' · ' + ymdhm(rec.doneAt) + (rec.late ? ' · 逾期提交' : '') + '）' }),
-      h('div', { class: 'done-box' }, [h('div', { class: 'db-c', text: rec.text || '（未填写说明）' }), mediaNode(rec.images, rec.videos), linksNode(rec.links)])
+      h('div', { class: 'fhint', style: { margin: '0 0 6px' }, text: '门店提交内容（' + (rec.by || '') + ' · ' + ymdhm(rec.doneAt) + ' · ' + timelinessLabel(rec, due) + '）' }),
+      h('div', { class: 'done-box' }, [h('div', { class: 'db-c', text: rec.text || '（未填写说明）' }), mediaNode(rec.images, rec.videos), linksNode(rec.links)]),
+      excuseSummaryNode(rec) || null
     ]) : h('div', { class: 'mt14' }, [
       h('div', { class: 'empty', style: { padding: '26px' } }, [
         h('span', { class: 'eico' }, cell && cell.status === 'overdue' ? '⏰' : '🕓'),
@@ -1585,14 +1590,15 @@ function openCellDetail(t, storeId, cell) {
 }
 
 function exportBoard() {
-  const rows = [['任务', '类型', '截止规则', '发布部门', '发布人', '门店', '本期截止', '状态', '提交时间', '提交人', '完成说明']];
+  const rows = [['任务', '类型', '截止规则', '发布部门', '发布人', '门店', '本期截止', '状态', '提交时间', '提交人', '完成说明', '时效/延期审批']];
   tasksFilteredForExport().forEach(t => {
     const p = taskProgress(t, boardNow(), boardAsOf());
     p.cells.forEach(c => {
       const s = getStore(c.storeId);
       const M = STATUS_META[c.status] || STATUS_META.na;
       rows.push([t.title, CYCLE_LABEL[t.cycle], cycleDesc(t), t.dept, t.creatorName, s ? s.name : '',
-        c.due ? ymdhm(c.due) : '', M.label, c.rec ? ymdhm(c.rec.doneAt) : '', c.rec ? c.rec.by : '', c.rec ? c.rec.text : '']);
+        c.due ? ymdhm(c.due) : '', M.label, c.rec ? ymdhm(c.rec.doneAt) : '', c.rec ? c.rec.by : '', c.rec ? c.rec.text : '',
+        c.rec ? timelinessLabel(c.rec, c.due) : '']);
     });
   });
   downloadText('任务督办明细_' + _boardDate + '.csv', toCsv(rows));
@@ -1685,7 +1691,8 @@ function pageHqStats() {
     /* 主指标独占一块，其余四个收成紧凑小格（不再五张等权卡） */
     body.appendChild(h('div', { class: 'stats-split' }, [
       statLead(ov.total.rate.toFixed(1) + '%', '全区完成率',
-        ov.total.done + '/' + ov.total.expected + ' 完成 · ' + ov.total.ontime + ' 按时'),
+        ov.total.done + '/' + ov.total.expected + ' 完成 · ' + ov.total.ontime + ' 按时'
+          + (ov.total.excused ? '（含延期获批 ' + ov.total.excused + '）' : '')),
       h('div', { class: 'stats-mini' }, [
         statNode(String(ov.total.expected), '应完成任务实例'),
         statNode(String(ov.total.done), '已完成'),
@@ -1701,6 +1708,7 @@ function pageHqStats() {
       h('span', { class: 'st-rule-i', text: '周期权重 ' + [acfg.cycleWeights.daily, acfg.cycleWeights.weekly, acfg.cycleWeights.monthly, acfg.cycleWeights.once].join('/') }),
       h('span', { class: 'st-rule-i', text: '未交 -' + [acfg.cycleMissDeduct.daily, acfg.cycleMissDeduct.weekly, acfg.cycleMissDeduct.monthly, acfg.cycleMissDeduct.once].join('/') }),
       h('span', { class: 'st-rule-i', text: '逾期提交 -' + acfg.lateSubmitDeduct }),
+      h('span', { class: 'st-rule-i', text: '延期获批＝视同按时' }),
       h('span', { class: 'st-rule-i', text: '警告 -' + (acfg.warnDeduct || 0) }),
       h('span', { class: 'st-rule-i', text: '合格线 ' + acfg.passLine })
     ]));
@@ -1822,7 +1830,7 @@ function pageHqStats() {
           ])),
           h('tbody', {}, rows)
         ])),
-        h('div', { class: 'fhint mt10', text: '总分 = 周期加权分 - 警告扣分；周期分 = 原始分 - 逾期提交/未交扣分。合格线 ' + cfg.passLine + ' 分。' })
+        h('div', { class: 'fhint mt10', text: '总分 = 周期加权分 - 警告扣分；周期分 = 原始分 - 逾期提交/未交扣分。延期获批视同按时：计入按时率、不扣逾期分；待审批和驳回仍按逾期。合格线 ' + cfg.passLine + ' 分。' })
       ]),
       footer: [h('button', { class: 'btn', onclick: () => closeTopModal() }, '关闭')]
     });
@@ -3529,13 +3537,9 @@ const PAGE_HQ = {
   more: () => pageMore(),
   'hq-tasks': () => pageHqTasks(),
   'hq-board': () => pageHqBoard(),
+  'hq-excuses': () => pageHqExcuses(),
   'hq-contacts': () => pageContacts(),
   'hq-stats': () => pageHqStats(),
   'admin': () => pageAdmin()
 };
-
-
-
-
-
 

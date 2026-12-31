@@ -24,6 +24,7 @@ function pageStaffLog() {
   const tblBox = h('div', { class: 'tbl-wrap mt10' });
   const ACT = {
     'record.submit': '提交完成', 'record.revoke': '撤销提交', 'record.verdict': '判定',
+    'record.excuse.approve': '延期理由审批通过', 'record.excuse.reject': '延期理由审批驳回',
     'demand.upsert': '提需求', 'demand.review': '评估需求', 'demand.assign': '派发需求',
     'demand.close': '需求关闭', 'demand.archive': '需求归档',
     'login.ok': '登录', 'login.ding': '钉钉登录', 'login.fail': '登录失败',
